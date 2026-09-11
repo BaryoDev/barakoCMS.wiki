@@ -13,6 +13,8 @@
 
 - [Approval by configuration](approval-by-configuration)
 - [Configuring email](configuring-email)
+- [Delivering a client project on barakoCMS](delivering-a-client-project)
+- [Deploying barakoCMS on a VM](deploy-in-production)
 - [Upgrading from 3.x to 4.0](upgrading-to-4.0)
 
 **Content**
@@ -28,6 +30,7 @@
 
 - [Security and compliance posture](compliance-posture)
 - [Scanning uploads for malware](scanning-uploads)
+- [Where the admin keeps your session, and why](session-and-token-storage)
 
 **Tenancy**
 
