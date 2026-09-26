@@ -1,6 +1,8 @@
 # HTTP surface
 
-What a consumer talks to. Read from the 4.0.1 source on `master`.
+What a consumer talks to. Written from the 4.0.1 source, then brought up to 4.4.1: the route
+counts, the route tables, the contract version and the rate limits were checked against the v4.4.1
+tag.
 
 barakoCMS is headless, so HTTP is the whole product. There are no MVC controllers: every route is a
 FastEndpoints REPR endpoint under `barakoCMS/Features/<Area>/<Action>/`, one class per route, and the
@@ -12,8 +14,8 @@ changed in this major, see [barakoCMS 4.0](barakoCMS-4.0).
 
 ## Shape of the surface
 
-Everything lives under `/api`. The core declares 114 routes, plus one alias; the shipped modules add
-50 more under the same `/api` prefix. Health probes are the exception and sit at the root: `/health`,
+Everything lives under `/api`. The core declares 129 routes, plus one alias; the shipped modules add
+57 more under the same `/api` prefix. Health probes are the exception and sit at the root: `/health`,
 `/health/live` and `/health/ready`.
 
 Two surfaces, and the difference matters more than anything else on this page:
@@ -25,8 +27,10 @@ Two surfaces, and the difference matters more than anything else on this page:
 
 A website frontend uses the first. A console, an importer or a build step uses the second.
 
-Two things sit outside that split, both anonymous and neither under `/api/public`: the sign-in half
-of `/api/auth/*` (see below), and `GET /api/tenants/{handle}/public`, which returns one tenant's
+Three things sit outside that split, all anonymous and none under `/api/public`: the sign-in half
+of `/api/auth/*` (see below), `GET /api/tenants/by-host/{host}`, which returns the handle of the tenant a
+host belongs to ([Features/Tenants/ByHostEndpoint.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Features/Tenants/ByHostEndpoint.cs)),
+and `GET /api/tenants/{handle}/public`, which returns one tenant's
 handle (the tenant slug), name, logo URL, about text, location, location URL, social handle, email
 and contact URL with
 no token ([Features/Tenants/Endpoints.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Features/Tenants/Endpoints.cs)). That is the
@@ -40,14 +44,17 @@ route a frontend uses to render a site header. Everything else under `/api/tenan
 | `/api/auth/logout`, `/api/auth/mfa/setup`, `/enable`, `/disable`, `/status` | **Authenticated.** Ending your own session, and managing your own second factor. Calling `/api/auth/mfa/setup` without a token is a 401 |
 | `/api/me/*` | The signed-in account: change own password, list own tenants, switch tenant |
 | `/api/contents`, `/api/contents/{id}/*` | Authoring API for entries: create, read, update, status, schedule, history, rollback, erase |
-| `/api/content-types/*` (alias `/api/schemas`) | Type definitions, blueprints, field sensitivity, public delivery opt-in, SEO fields, projection rebuild |
+| `/api/content-types/*` (alias `/api/schemas`) | Type definitions, blueprints, adding a field, a choice field's options, field sensitivity, public delivery opt-in, SEO fields, projection rebuild |
+| `/api/collection-syncs/*` | Collection syncs: list, read, create, edit, delete, and run one now. `manage_collection_syncs` |
+| `POST /api/collections/{type}/push` | A source pushes entries into a collection, upserted by slug. A JWT or an API key, checked against the content permissions of the type |
+| `/api/site/share-links/*` | Share links for a site held back from the public: create, list, revoke. Needs `update` on the `site` type. The anonymous redeem route is `POST /api/public/site/share-links/redeem` |
 | `/api/public/*` | The anonymous delivery API. See below |
 | `/api/preview` | Mints a preview token for one tenant, type and slug |
 | `/api/workflows/*`, `/api/workflow-runs/*`, `/api/webhook-deliveries` | Automation: definitions, validate, dry run, run history, per-action retry, delivery log |
 | `/api/connectors/*` | Outbound HTTP targets a workflow action can call, plus a test call |
 | `/api/queries/*`, `/api/requests/*` | Saved queries and saved requests, each with a preview or dry run |
 | `/api/users`, `/api/user-groups/*`, `/api/roles/*`, `/api/capabilities` | Identity and authorization administration |
-| `/api/tenants`, `/api/tenants/members/*` | Tenants and their memberships. `GET /api/tenants/{handle}/public` is the one anonymous route in this group |
+| `/api/tenants`, `/api/tenants/members/*` | Tenants and their memberships. `GET /api/tenants/{handle}/public` and `GET /api/tenants/by-host/{host}` are the two anonymous routes in this group |
 | `/api/api-keys` | Machine credentials. Create, list, revoke |
 | `/api/settings`, `/api/settings/email` | Instance settings, including an email send test |
 | `/api/redirects/*` | URL redirects: list, create, delete, and bulk import. The anonymous resolve route is `/api/public/redirects/resolve`, not under this prefix |
@@ -59,7 +66,9 @@ file name, content type, size, public URL, alt text and caption so an `<img>` ca
 editor wrote), `/api/feature-flags/*`, `/api/devices/*` (DeviceTrust),
 `/api/analytics/*` (Umami), `/api/accounting/*`, `/api/client-errors/*` (Diagnostics),
 `/api/email-events` and `/api/webhooks/resend`, `/api/import/*`, `/api/portability/*`, `/api/pwa/*`,
-`/api/ai/index/{type}` with `/api/public/{type}/semantic`, and
+`/api/ai/index/{type}` with `/api/public/{type}/semantic`, `/api/forms` and `/api/forms/{contentType}`
+with `/api/public/forms/{slug}` (Forms), `/api/pages/tree` with `/api/public/pages/navigation` and
+`/api/public/pages/resolve` (Pages), and
 `/api/auth/{provider}/start` plus `/callback` with `/api/auth/providers` and `/api/me/profile`
 (ExternalAuth). A module route follows that module's own version, not the core's.
 
@@ -159,7 +168,7 @@ authorized for, or public data. See
 `X-Api-Contract-Version` is on **every** response, including a 401. It is written by middleware
 rather than by an endpoint, which is why an unauthenticated response carries it too
 ([ApiContract.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Features/Monitoring/Meta/ApiContract.cs)).
-It is `1` in 4.0.1. The same number is in `apiContractVersion` on `GET /api/meta`, which needs a
+It is `4` in 4.4.1. The same number is in `apiContractVersion` on `GET /api/meta`, which needs a
 session, and that is exactly why the header exists: a client has to be able to decide whether it can
 drive this API before anyone signs in, and again mid-session when a rolling upgrade moves it
 underneath them.
@@ -304,14 +313,20 @@ relevance ranking, so there is no page parameter.
 
 ## Rate limits
 
-The global limit is 100 requests per minute per IP. Three policies are tighter
-([ServiceCollectionExtensions.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Extensions/ServiceCollectionExtensions.cs)):
+The global limit is 100 requests per minute per IP. The policies below are tighter, except
+`renderer`, which is looser
+([RateLimitSetup.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Infrastructure/Security/RateLimitSetup.cs)).
+These are the defaults. Every window is configurable under `RateLimiting:*`, and the Forms limit
+under `Modules:Forms`; see [Configuration](Configuration).
 
 | Policy | Limit | Routes |
 |---|---|---|
 | `auth` | 5 per 15 minutes per IP | `/api/auth/login`, `/refresh`, `/mfa/verify`, `/mfa/disable`, `/otp/request`, `/otp/verify` |
 | `registration` | 5 per **hour** per IP | `/api/auth/register`, `/api/auth/register/verify` |
 | `telemetry` | 20 batches per minute per IP | The anonymous browser error ingest in Diagnostics and Pwa |
+| `site-share` | 10 per minute per tenant and visitor | `POST /api/public/site/share-links/redeem` |
+| `forms` | 5 per 10 minutes per IP, across every form | `POST /api/public/forms/{slug}` (Forms) |
+| renderer | 1000 per minute, one shared bucket, in place of the global limit | Any request whose `X-Barako-Renderer-Key` header matches `RateLimiting:Renderer:Key`. Off unless that key is set |
 
 So registration is four times tighter than the rest of `/api/auth/*`. Plan bulk sign-up testing
 around 5 per hour, not 5 per 15 minutes. `/api/auth/mfa/setup`, `/enable` and `/status` carry no

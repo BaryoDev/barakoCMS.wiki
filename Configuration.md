@@ -1,6 +1,8 @@
 # Configuration
 
-Every setting barakoCMS reads, generated from the 4.0.1 source on `master`. Each key is given in
+Every setting barakoCMS reads. Written from the 4.0.1 source, then brought up to 4.4.1: the keys
+added since (rate limits, collection syncs, the content type field cap, the Forms and Pages modules)
+and the `CORS:AllowedOrigins` default were checked against the v4.4.1 tag. Each key is given in
 config form (`Jwt:Key` style, what you put in `appsettings.json`) and environment form (replace each
 `:` with a double underscore). An array element takes an index: `ForwardedHeaders__KnownNetworks__0`.
 
@@ -142,7 +144,7 @@ unrelated controls
 
 | Key | Environment | What it does | Default | Refuses to start without it |
 |---|---|---|---|---|
-| `CORS:AllowedOrigins` | `CORS__AllowedOrigins` | Comma-separated browser origins allowed with credentials | `http://localhost:3000,http://localhost:3001,https://localhost:7049`; an empty value falls back to those same three | No |
+| `CORS:AllowedOrigins` | `CORS__AllowedOrigins` | Comma-separated browser origins allowed with credentials | empty. Outside Development, no configured origins means no cross-origin access at all. In Development an empty value falls back to `http://localhost:3000,http://localhost:3001,https://localhost:7049` | No |
 | `AllowedHosts` | `AllowedHosts` | Semicolon-separated `Host` headers the API answers to | `*` (any) | No |
 | `App:BaseUrl` | `App__BaseUrl` | This deployment's public origin, used for every absolute link the API hands out | empty | No when unset, but with `AllowedHosts` at `*` the feed and sitemap then answer 503 instead of guessing an origin. A malformed value throws per request instead; see below |
 | `ForwardedHeaders:Enabled` | `ForwardedHeaders__Enabled` | Read `X-Forwarded-For` and `X-Forwarded-Proto` | `false` | Yes when on and neither known-proxy list is set |
@@ -154,8 +156,12 @@ unrelated controls
 | `Multitenancy:RefuseUnknownHosts` | `Multitenancy__RefuseUnknownHosts` | Refuse a host matching no tenant instead of serving the default tenant | `false` | No |
 | `Multitenancy:CacheDuration` | `Multitenancy__CacheDuration` | How long the domain-to-tenant map is cached | 5 minutes | No |
 
+Before 4.3.0 the localhost fallback applied in every environment, so a production deployment that
+forgot this key accepted credentialed requests from those three localhost ports. A deployment with a
+browser client now has to set it, and one without sees a CORS error rather than a hole.
+
 `CORS:AllowedOrigins` also governs which response headers scripts may read: `ETag` and
-`X-Api-Contract-Version` are exposed on both the configured and the fallback branch.
+`X-Api-Contract-Version` are exposed to every allowed origin.
 
 Leaving `AllowedHosts` at `*` is what makes `App:BaseUrl` necessary. With host filtering wide open
 the API will not build links from the caller's `Host` header, so it returns nothing rather than let
@@ -331,6 +337,8 @@ scanner that cannot be reached gets 503, so a test upload tells you which state 
 | `Feeds:Paths:{type}` | `Feeds__Paths__{type}` | Link template per content type, such as `/blog/{slug}` | `/{type}/{slug}` | No |
 | `Feeds:Titles:{type}` | `Feeds__Titles__{type}` | RSS channel title for that content type's feed | the type name | No |
 | `Blueprints:Path` | `Blueprints__Path` | Directory of custom `*.json` content-type blueprints, read on every list | unset | No |
+| `ContentTypes:MaxFields` | `ContentTypes__MaxFields` | The most fields one content type may hold, applied when a type is created, when SEO fields are added and on a Portability import. A type already stored with more keeps working; only growth is refused | `200` | No |
+| `CollectionSyncs:Enabled` | `CollectionSyncs__Enabled` | The background sweep that runs collection syncs on their schedule. Off, a sync can still be run from the API | `true` | No |
 | `Erasure:Mode` | `Erasure__Mode` | `Delete`, `None` or `CryptoShred` | `Delete` | Yes for an unrecognised value, for `CryptoShred` (not implemented), and for `None` without the acknowledgement below |
 | `Erasure:AcknowledgeNoErasure` | `Erasure__AcknowledgeNoErasure` | Confirms you meant `Erasure:Mode=None` | `false` | See above |
 
@@ -351,6 +359,31 @@ scanner that cannot be reached gets 503, so a test upload tells you which state 
 | `Jobs:BackoffMaxSeconds` | `Jobs__BackoffMaxSeconds` | Longest wait between attempts | `3600` | Throws when below `Jobs:BackoffBaseSeconds` |
 | `Jobs:StorageProbeSeconds` | `Jobs__StorageProbeSeconds` | How often a worker re-reads storage for due retries and other instances' jobs | `60` | Throws when below 1 |
 | `Jobs:LeaseSeconds` | `Jobs__LeaseSeconds` | How long a claimed job stays claimed, which is also the handler's time limit | `600` | Throws when below 1 |
+
+## Rate limits
+
+Every limit is a fixed window under `RateLimiting:{Name}` with three keys: `PermitLimit`,
+`WindowSeconds` and `QueueLimit`. A zero or negative `PermitLimit` or `WindowSeconds`, or a negative
+`QueueLimit`, stops startup with the key named; a limit cannot be turned off by setting it to zero.
+Raising `Auth` or `Registration` above its default logs a warning at startup.
+
+| Name | Applies to | Partitioned by | Default (permits / window / queue) |
+|---|---|---|---|
+| `Global` | every request | client IP | 100 / 60 s / 10 |
+| `Auth` | sign-in, OTP request and verify, MFA verify and disable, token refresh | client IP | 5 / 900 s / 0 |
+| `Batch` | anonymous telemetry: Diagnostics error reports and Pwa install reports | client IP | 20 / 60 s / 0 |
+| `Registration` | self-registration and its verification | client IP | 5 / 3600 s / 0 |
+| `Renderer` | requests carrying the renderer key, in place of `Global` | one shared bucket | 1000 / 60 s / 10 |
+| `SiteShare` | anonymous share link redemption | tenant and visitor | 10 / 60 s / 0 |
+
+| Key | Environment | What it does | Default | Refuses to start without it |
+|---|---|---|---|---|
+| `RateLimiting:{Name}:PermitLimit` | `RateLimiting__Global__PermitLimit` and so on | Requests allowed per window | see the table above | Yes when zero or negative, or not a whole number |
+| `RateLimiting:{Name}:WindowSeconds` | `RateLimiting__Global__WindowSeconds` | Window length | see above | Yes when zero or negative |
+| `RateLimiting:{Name}:QueueLimit` | `RateLimiting__Global__QueueLimit` | Requests held for the next window instead of refused | see above | Yes when negative |
+| `RateLimiting:Renderer:Key` **secret** | `RateLimiting__Renderer__Key` | A request whose `X-Barako-Renderer-Key` header matches is counted in the `Renderer` bucket instead of its IP's global bucket. With it, `X-Barako-Visitor-IP` names the visitor for `SiteShare`. Only the global limit and `SiteShare` honour it; `Auth`, `Batch` and `Registration` stay per IP | unset, which means no renderer bucket | Yes when set and shorter than 32 characters |
+
+A rejected request gets 429.
 
 ## Observability and the API explorer
 
@@ -388,6 +421,21 @@ memory check is tagged `live`; the database, disk, memory and startup-seeding ch
 | `Modules:Analytics.Umami:Username` | `Modules__Analytics.Umami__Username` | Umami account used to read stats | empty | No |
 | `Modules:Analytics.Umami:Password` **secret** | `Modules__Analytics.Umami__Password` | Its password | empty | No |
 | `Modules:Analytics.Umami:PublicUrl` | `Modules__Analytics.Umami__PublicUrl` | Public URL of the tracking script, for the copy-paste snippet | falls back to `BaseUrl` | No |
+| `Modules:Forms:PermitLimit` | `Modules__Forms__PermitLimit` | Form submissions per client IP per window, across every form | `5` | No |
+| `Modules:Forms:WindowSeconds` | `Modules__Forms__WindowSeconds` | That window | `600` | No |
+| `Modules:Forms:MaxFieldLength` | `Modules__Forms__MaxFieldLength` | The longest string a submitted field may hold | `10000` | No |
+| `Modules:Forms:Turnstile:Enabled` | `Modules__Forms__Turnstile__Enabled` | Require a Cloudflare Turnstile token on submit | `false` | No, but enabled with no secret refuses every submission and logs an error |
+| `Modules:Forms:Turnstile:SecretKey` **secret** | `Modules__Forms__Turnstile__SecretKey` | The Turnstile secret | unset | No |
+| `Modules:Forms:Turnstile:VerifyUrl` | `Modules__Forms__Turnstile__VerifyUrl` | Turnstile's verify endpoint | `https://challenges.cloudflare.com/turnstile/v0/siteverify` | No |
+| `Modules:Pages:ContentType` | `Modules__Pages__ContentType` | The content type holding the page tree | `page` | No |
+| `Modules:Pages:ParentField` | `Modules__Pages__ParentField` | The reference field naming a page's parent | `ParentPage` | No |
+| `Modules:Pages:ShowInNavigationField` | `Modules__Pages__ShowInNavigationField` | The boolean field that puts a page in the navigation | `ShowInNavigation` | No |
+| `Modules:Pages:OrderField` | `Modules__Pages__OrderField` | The integer field that orders siblings | `NavigationOrder` | No |
+| `Modules:Pages:TitleField` | `Modules__Pages__TitleField` | The field shown as a page's title | `Title` | No |
+| `Modules:Pages:MaxDepth` | `Modules__Pages__MaxDepth` | The most ancestors a page may have | `8` | No |
+| `Modules:Pages:ReservedSlugs` | `Modules__Pages__ReservedSlugs__0` | Slugs a root page may not take | empty | No |
+| `Modules:Pages:HomeSlug` | `Modules__Pages__HomeSlug` | The root page served at `/`; empty means none | `home` | No |
+| `Modules:Pages:MaxPages` | `Modules__Pages__MaxPages` | The most pages one request reads | `1000` | No |
 
 The quickstart compose file sets `Umami__Enabled` and the rest of the Umami keys in their legacy root
 form. Those still work and log a deprecation warning naming both sections, because
@@ -405,7 +453,8 @@ Never commit these, and never log them:
 `InitialAdmin__Password`, the password inside `ConnectionStrings__DefaultConnection` or
 `DATABASE_URL`, `Resend__ApiKey`, `Resend__WebhookSecret`, `Modules__Email.Smtp__Password`,
 `Modules__Files.S3__AccessKey`, `Modules__Files.S3__SecretKey`,
-`Modules__Analytics.Umami__Password`, and every `*__ClientSecret` or `*__AppSecret`.
+`Modules__Analytics.Umami__Password`, `Modules__Forms__Turnstile__SecretKey`,
+`RateLimiting__Renderer__Key`, and every `*__ClientSecret` or `*__AppSecret`.
 
 CI runs Gitleaks. A hit is treated as a real incident, because rotating is the only fix once a secret
 is pushed.
@@ -421,7 +470,7 @@ true minimum, and the template with all seven is
 ```
 DOMAIN_API=api.example.com
 ACME_EMAIL=you@example.com
-BARAKO_TAG=4.0.1
+BARAKO_TAG=4.4.1
 DB_PASSWORD=<generated>
 JWT_KEY=<32+ random characters>
 FRONTEND_ORIGINS=https://console.example.com,https://www.example.com

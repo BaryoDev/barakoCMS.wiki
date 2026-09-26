@@ -34,8 +34,10 @@ Every setting is in [Configuration](Configuration).
 ## The console
 
 The admin console is [barakoBrew](https://github.com/BaryoDev/barakoBrew), its own repository on its
-own release cadence. It runs this same API image and puts `ghcr.io/baryodev/barako-admin` in front
-of it. Start there if you want screens instead of Swagger. CMS 4.0.0 pairs with barakoBrew 1.0.0.
+own release cadence. It runs this same API image and puts `ghcr.io/baryodev/barako-brew` (also
+pushed as `barako-admin`) in front of it. Start there if you want screens instead of Swagger.
+barakoBrew 1.5.0 accepts API contract versions 1 to 4 and barakoCMS 4.4.1 answers 4, so the two
+pair; barakoBrew's CI runs against API 4.1.0.
 
 ## Pages
 
