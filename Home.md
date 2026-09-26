@@ -51,9 +51,12 @@ pair; barakoBrew's CI runs against API 4.1.0.
 
 ## What this is not
 
-**Not a frontend.** barakoCMS renders no pages and ships no templates or themes. You build the site
-and read content over the anonymous delivery API (`GET /api/public/{type}`), which serves only
-content types that opted in. The console is the only UI here, and it is in another repository.
+**Not a renderer.** barakoCMS renders no pages. [barakoPress](https://github.com/BaryoDev/barakoPress)
+is the renderer for barakoCMS sites: pages from blocks, collections and docs trees, cached until the
+CMS says otherwise. Or build your own site and read content over the anonymous delivery API
+(`GET /api/public/{type}`), which serves only content types that opted in. The console, barakoBrew,
+is in its own repository too.
 
-**Not hosted.** There is no barakoCMS service. You run the process, you own the database, you choose
-the region, you hold the backups.
+**Not a service.** You own it and run it where you choose. Nothing is metered per seat, record or
+environment. There is no barakoCMS service: you run the process, you own the database, you choose the
+region, you hold the backups.
