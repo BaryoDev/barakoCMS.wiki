@@ -137,7 +137,7 @@ when the refresh token expires.
 scheme instead of JWT validation. A key is minted by `POST /api/api-keys` and the secret is returned
 once; only its SHA-256 hash is stored.
 
-Scopes ([Models/ApiKey.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Models/ApiKey.cs)):
+Scopes ([Models/ApiKey.cs](https://github.com/BaryoDev/barakoCMS/blob/master/BarakoCMS.Abstractions/Models/ApiKey.cs)):
 `content:read`, `content:write`, `contenttype:read`, `contenttype:write`, and `*` for all of them. At
 least one is required at create time and an unknown name is a 400.
 
@@ -264,7 +264,7 @@ short version:
 
 Every list endpoint is bounded, takes `page` and `pageSize`, and caps `pageSize` at 100. The default
 `pageSize` is not the same everywhere, because there are two base classes
-([Models/PaginationModels.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Models/PaginationModels.cs)):
+([Models/PaginationModels.cs](https://github.com/BaryoDev/barakoCMS/blob/master/BarakoCMS.Abstractions/Models/PaginationModels.cs)):
 
 | Base class | Default `pageSize` | Routes |
 |---|---|---|
