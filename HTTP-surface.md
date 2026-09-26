@@ -404,7 +404,7 @@ Other things a client needs to know about the wire format:
 | [docs/seo-fields.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/seo-fields.md) | The `seo` block on a delivered entry and how it resolves |
 | [docs/url-redirects.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/url-redirects.md) | `/api/redirects` and the anonymous resolve route |
 | [docs/event-sourced-content-types.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/event-sourced-content-types.md) | Why some types behave differently on write and carry no `ETag` |
-| [docs/device-trust.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/device-trust.md) | The device approval branch of login |
+| [BarakoCMS.DeviceTrust/README.md](https://github.com/BaryoDev/barakoCMS/blob/master/BarakoCMS.DeviceTrust/README.md) | The device approval branch of login |
 | [docs/background-jobs.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/background-jobs.md) | The queue behind `GET /api/jobs` |
 | [docs/deploy-in-production.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/deploy-in-production.md) | What a CDN in front of the delivery API has to be configured to do |
 | [CLAUDE.md section 6](https://github.com/BaryoDev/barakoCMS/blob/master/CLAUDE.md) | The rule itself: what counts as a breaking change to each surface, and why the types stay `internal` |
