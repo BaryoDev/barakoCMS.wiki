@@ -44,6 +44,18 @@ exist.
 `/{type}/{slug}` needs the type to have a slug field: a field of type `slug`, or failing that a
 field named `slug`. Without one the route is 404.
 
+A slug is unique within its content type, so the route resolves to one entry. The authoring API
+enforces that on the way in: a create, an update or a rollback carrying a slug another entry of the
+type already holds is refused with 400. Every status counts, drafts and archived entries included,
+because a draft allowed to hold a taken slug only fails at the moment somebody publishes it, and the
+scheduler publishes on a timer with nobody to tell. Matching is case-insensitive, the same way this
+route matches. Reusing the slug of a retired entry means changing or clearing it on that entry first.
+
+Content stored before that rule existed is not rewritten, so a database can still hold two entries
+on one slug. The route resolves those oldest first, with the entry id as the tiebreak, so the URL
+answers with the same entry on every request until the duplicate is cleaned up. It used to answer
+with whichever row the database returned first.
+
 ## Pagination
 
 `GET /api/public/{type}` takes `page` and `pageSize`.
@@ -115,6 +127,10 @@ the caller cannot tell "no filter applied" from "no matches".
 
 Comparison happens in jsonb using the field's declared type, so a numeric field compares
 numerically: `filter[price][lt]=10` puts 9 below 10 instead of after it.
+
+A `choice` field is matched by its stored value, exactly, never by its label:
+`filter[EntryType][eq]=FUN`. A choice that holds a list (`multiple`) takes `eq` and `ne` only, meaning
+the entry holds the value or does not; any other operator on it is 400. See [Choice fields](choice-fields).
 
 Filters narrow what the published-and-public predicate already allows. No filter can widen it.
 
@@ -233,7 +249,7 @@ title or name hit outranks a body hit.
 
 | Status | When |
 | --- | --- |
-| 400 | unknown filter field, unknown operator, malformed `filter[...]`, more than 5 filters, unknown or non-reference `include`, more than 5 includes, unsortable field, malformed `near` centre or radius, `near` on a field that is not a `geopoint`, `sort=distance` without a `near` filter |
+| 400 | unknown filter field, unknown operator, malformed `filter[...]`, more than 5 filters, unknown or non-reference `include`, more than 5 includes, unsortable field, malformed `near` centre or radius, `near` on a field that is not a `geopoint`, `sort=distance` without a `near` filter, an operator other than `eq` or `ne` on a choice that holds a list |
 | 404 | unknown type, type not marked publicly deliverable, no slug field, no published entry at that slug |
 
 A 400 carries the reason, including the fields that would have been accepted.
@@ -334,6 +350,57 @@ connected to instance A does not see a publish that went through instance B. Tha
 limitation until a shared bus exists between instances; a single-instance deployment sees
 everything. Content types running with `EventSourcing:DocumentTypesAppend` off write no events,
 so nothing about them is streamed, the same way nothing about them fires a workflow.
+
+## Serving public content from a module
+
+A module that adds its own anonymous route resolves `IPublicContentProjector` from
+`barakoCMS.Core.Interfaces` and hands it a `Content` plus its `ContentTypeDefinition`. It gets back a
+`PublicContentProjection`, which serialises to the same JSON as `/api/public/{type}/{slug}`, or null
+when the entry must not be served at all.
+
+```csharp
+var def = await session.Query<ContentTypeDefinition>()
+    .FirstOrDefaultAsync(d => d.Name == type, ct);
+
+if (!projector.IsDeliverable(def)) { await Send.NotFoundAsync(ct); return; }
+
+var projected = projector.Project(entry, def);
+if (projected is null) { await Send.NotFoundAsync(ct); return; }
+
+HttpContext.Response.Headers.CacheControl = "public, max-age=60";
+HttpContext.Response.Headers.Vary = "X-Tenant";
+
+await Send.OkAsync(projected, ct);
+```
+
+Use it rather than filtering in the module. Four checks stand between a stored document and a public
+response (published status, document sensitivity, the type's delivery opt-in, and the field
+allowlist), each fails open in a different direction, and a second copy of them looks right until it
+delivers a draft. The core routes above call the same code, so there is one copy of the four and a
+module holds none of it.
+
+The definition has to be the entry's own content type. `Project` checks it and returns null on a
+mismatch, because the schema is what names the Public fields, so another type's definition would
+apply another type's allowlist and the response would still read as authentic. Load the definition and
+the entry under the same type name, as the example does, and never take the type from one place and
+the entry from another.
+
+Nothing in the interface queries. The module loads the entry and the definition from its own session,
+which keeps tenant scoping where it already is. `SlugField` is there because a module addressing
+entries by slug has to query the field delivery reads the slug back from. All three members take a
+null definition, so the result of a `FirstOrDefaultAsync` can go straight in.
+
+### The cache headers a module route owes its callers
+
+The two lines above are the contract the core public routes set, and a module route has to set them
+itself: `SetCache` is internal to the delivery slice. The `Cache-Control` window is short on purpose,
+long enough for a CDN to absorb a burst and short enough that a publish shows up quickly.
+
+`Vary: X-Tenant` is not optional in a multi-tenant deployment. `TenantResolutionMiddleware` reads
+that header before it reads `Host`, and the response is built entirely from the resolved tenant, so a
+shared cache keyed on the URL alone in front of a header-routed deployment will serve one tenant's
+public response to another. See `docs/multi-tenancy.md` for how the front end sets the header, and
+`docs/deploy-in-production.md` for the caches that honour `Vary` only when configured to.
 
 ## Stability and deprecation
 

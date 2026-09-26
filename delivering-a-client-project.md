@@ -104,15 +104,16 @@ to have a type by that name.
 
 Two more naming rules that are not cosmetic:
 
-- Do not hand a client's staff the seeded `Admin` role. The capability gate honours the role names it
-  replaced while `Auth:LegacyRoleFallback` is true, which is the default, so a caller holding a role
-  called `Admin` opens every gate that lists `Admin` as a fallback, whatever capabilities you did or
-  did not give it. You cannot create a second role with one of those names anyway: role names are
-  unique and the seeder has already taken `Admin`, `SuperAdmin`, `HR` and `User`. The risk is
-  assigning the existing one, not minting a new one.
-- Once your roles carry capabilities, set `Auth:LegacyRoleFallback=false` (env
-  `Auth__LegacyRoleFallback`) and the names stop meaning anything on their own.
-  [access-control.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/access-control.md) has the migration table.
+- Do not hand a client's staff the seeded `Admin` role. Not because of the role name, which means
+  nothing on its own in 4.0: `Auth:LegacyRoleFallback` defaults to **false**, so a gate listing
+  `Admin` as a fallback does not open for a caller merely named that. The reason is that the seeded
+  `Admin` role carries twenty system capabilities outright, and those are what open the gates.
+- A deployment mid-upgrade, whose roles have no capabilities yet, sets
+  `Auth:LegacyRoleFallback=true` (env `Auth__LegacyRoleFallback`) to get the 3.x behaviour back
+  while it migrates, then turns it off again. [access-control.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/access-control.md) has the
+  migration table.
+- You cannot create a second role with a seeded name. `SuperAdmin`, `Admin`, `HR` and `User` are
+  reserved and both role create and role update refuse them.
 
 ## 3. Create the tenant
 
@@ -192,16 +193,27 @@ curl -s -X POST "$API/api/me/switch" \
   -d '{"club":"acme"}'
 ```
 
-### Custom domains and branding are not settable through the API
+### Custom domains
 
-`Tenant` carries a `Domains` list and a `Branding` dictionary. Both are returned by
-`GET /api/tenants` and `GET /api/me/tenants`. Neither can be written: the create and update request
-bodies have no field for them, and no other endpoint sets them.
+Set a tenant's domains with the tenant itself:
 
-So if a client is to be reached on their own domain rather than a subdomain, that row goes into the
-database directly. Store the bare host, for example `acme.com`. A leading `www.` is ignored on both
-sides of the match. The domain map is cached for `Multitenancy:CacheDuration`, five minutes by
-default, and nothing in the running application invalidates it, so allow for that after the write.
+```bash
+curl -s -X PUT "$API/api/tenants/acme" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Acme","isActive":true,"domains":["acme.com"]}'
+```
+
+Enter bare hosts. They are stored the way requests are matched: lower case, a leading `www.` and a
+trailing dot removed, so `acme.com` also answers `www.acme.com`. A scheme, port, path or wildcard is
+refused, and so is a domain another tenant already holds, with the holder named. Leaving `domains`
+out of an update keeps what is stored; an empty list clears it. The change routes on the next
+request, because every tenant write clears the cached domain map.
+
+A renderer that serves several sites finds the tenant for a host with
+`GET /api/tenants/by-host/{host}`, which is anonymous and answers only the handle.
+
+`Branding` is still not writable through the API. A site's identity and theme belong in the `site`
+blueprint instead (#793).
 
 `Multitenancy:RefuseUnknownHosts` turns a host that matches no tenant into a 404 instead of quietly
 serving the default tenant. It is off by default because a single-tenant deployment legitimately
@@ -229,7 +241,13 @@ and page in one call, and `events`, `portfolio` and `docs` do the same for their
 rather than replaces a type that already exists. [blueprints.md](blueprints) has the field sets
 and how to ship your own.
 
-Three decisions in this step are worth making deliberately.
+A site's own settings (name, navigation, theme) belong in the `site` blueprint, described in
+[site-settings.md](site-settings). Content that already lives somewhere else can come in two
+ways: a collection sync reads it from a request or a feed on a schedule
+([collection-syncs.md](collection-syncs)), and a collection push lets the source send it with
+`POST /api/collections/{type}/push` ([collection-push.md](collection-push)).
+
+Four decisions in this step are worth making deliberately.
 
 **Public delivery is opt in.** `isPubliclyDeliverable` defaults to false. Without it,
 `/api/public/{type}` returns 404 whatever the entries underneath say. The switch is on the create
@@ -237,6 +255,19 @@ body, on the toggle in the admin's content type screen, and on
 `PUT /api/content-types/{name}/public-delivery`. Setting `PublicDelivery:RequireAcknowledgement` to
 true makes the enable call refuse unless it carries `acknowledgeExposure`, and the refusal names how
 many published entries the decision would expose. It defaults to false.
+
+**A singleton type holds one entry.** `isSingleton` defaults to false. Set it true for the values a
+site shows on every page (address, phone, an emergency number, opening hours, footer text, social
+links) and a second entry of that type is refused, so the settings stay one entry rather than a list
+that grows a second row the first time somebody clicks New. Editing the entry that is there is not
+affected. It is on the create body and on the type as the API reports it, so a console can show one
+edit screen instead of a list; there is no endpoint to change it afterwards.
+
+Two things the cap does not do. It counts entries of every status, so archiving the one entry does
+not free the slot; that takes `DELETE /api/contents/{id}/erase`, which needs SuperAdmin and the
+`erase_content` capability. And a Portability bundle import is not capped: an import validates
+nothing by design and it runs during a restore, where dropping rows the bundle holds would lose
+content. A bundle with two entries of a singleton type lands both.
 
 **A slug field is what makes `/api/public/{type}/{slug}` exist.** A field of type `slug`, or failing
 that a field named `slug`. Without one that route is 404.
@@ -370,13 +401,17 @@ masking is separate again and lives on the content type's schema.
 Then assign that role through the membership, not through the user:
 `POST /api/tenants/members` on the way in, `PUT /api/tenants/members/{userId}` afterwards.
 
-Know what a custom role still cannot reach. Only the surfaces listed in
-[access-control.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/access-control.md)'s migration table gate on a capability. Everything else is
-still a `Roles(...)` gate on the seeded names, so a role called `Acme Editor` cannot create a content
-type, toggle public delivery, change a field's sensitivity, or export a Portability bundle, whatever
-capabilities you put on it. Those stay yours until #443 finishes the migration. Content itself is
-different: the content endpoints go through the permission resolver, so a custom role reads, writes
-and publishes entries exactly as its permissions say.
+Know what a custom role can reach. Since #443 closed, no core or module endpoint gates on a role
+name: every one takes a capability. So a role called `Acme Editor` granted `manage_content_types`
+creates content types, granted `manage_public_delivery` toggles public delivery and changes field
+sensitivity, and granted `export_content` exports a Portability bundle. Decide those grants
+deliberately rather than assuming a name keeps them out.
+
+What keeps the deployment yours is `manage_roles`, which only SuperAdmin holds by default and is
+absent from `SystemCapabilities.AdminDefaults`. Grant it to a client-facing role and that role can
+grant itself anything else. Content itself is different: the content endpoints go through the
+permission resolver, so a custom role reads, writes and publishes entries exactly as its permissions
+say.
 
 ## 6. Point a frontend at the delivery API
 
@@ -474,9 +509,10 @@ docker compose -f docker-compose.prod.yml config   # resolves every variable, ex
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-The required variables are `DOMAIN_API`, `DOMAIN_ADMIN`, `ACME_EMAIL`, `FRONTEND_ORIGINS`,
-`BARAKO_TAG`, `DB_PASSWORD`, `JWT_KEY` and `ADMIN_PASSWORD`. Both DNS records must resolve before you
-start the stack, because Caddy requests certificates on first boot.
+The required variables are `DOMAIN_API`, `ACME_EMAIL`, `FRONTEND_ORIGINS`, `BARAKO_TAG`,
+`DB_PASSWORD`, `JWT_KEY` and `ADMIN_PASSWORD`. The `DOMAIN_API` record must resolve before you start
+the stack, because Caddy requests a certificate on first boot. The console moved to its own
+repository, so there is no second domain to point here any more.
 
 Delivery-specific things to get right at this point:
 
@@ -485,16 +521,16 @@ Delivery-specific things to get right at this point:
 - **Set `APP_BASE_URL` and `ALLOWED_HOSTS`** in `.env` (the keys are `App:BaseUrl` and
   `AllowedHosts`; both compose files pass them through). They are the pair that stops a caller
   choosing the origin of the links the API hands out, because the `Host` header is written by whoever
-  sent the request. With neither set, the RSS feed answers 503 and the OAuth start endpoints fail,
-  naming the setting. A Kubernetes `httpGet` probe sends the pod IP as `Host`, so a real hostname
+  sent the request. With neither set, the RSS feed, the sitemap and the OAuth start and callback
+  endpoints answer 503, and the API log names the setting. A Kubernetes `httpGet` probe sends the pod IP as `Host`, so a real hostname
   list makes probes 400 unless you add a `Host` header to the probe.
 - **Set `FEEDS_SITE_URL` to the client's site**, not to the API. The feed prefers `Feeds:SiteUrl`
   over `App:BaseUrl` for the links in each item, and a reader following one should land on the
   client's page rather than on a JSON endpoint.
-- **Pick a tag your machine can run.** The versioned image tags are `linux/amd64` only right now;
-  `latest` carries both. On an arm64 host, pinning a version tag fails the pull. Check with
-  `docker buildx imagetools inspect ghcr.io/baryodev/barako-cms:$BARAKO_TAG | grep Platform`. Tracked
-  as #394.
+- **Any current tag runs on amd64 and arm64.** Every image tag from `4.0.0` on carries both, and
+  the release workflow refuses to publish a tag that is missing one. The `3.21.0` tags are amd64
+  only. Check an older tag with
+  `docker buildx imagetools inspect ghcr.io/baryodev/barako-cms:$BARAKO_TAG | grep Platform`.
 - **Restore a backup before there is data worth keeping.** `db-backup` dumps nightly to its own
   volume, separate from Postgres's, and the script checks the exit code, proves the archive
   decompresses and enforces a minimum size before rotating.
@@ -517,10 +553,10 @@ Delivery-specific things to get right at this point:
   depends on.
 - **A content export.** `GET /api/portability/export` is one JSON bundle of their content types and
   content. Handing it over on day one is what makes "you own your content" checkable rather than a
-  claim, and it is the same bundle that would seed the model somewhere else. You run it, not them:
-  the endpoint gates on the seeded `Admin` and `SuperAdmin` role names, so a client-facing role
-  cannot reach it. If they need it on demand, that is a standing job on your side rather than a
-  button on theirs.
+  claim, and it is the same bundle that would seed the model somewhere else. The endpoint needs the
+  `export_content` capability, which the seeded `Admin` role holds and `SuperAdmin` satisfies. A
+  client-facing role reaches it only if you grant it that capability, so decide whether they export
+  on demand or you run it for them.
 - **Where their data lives and what the backup story is.** Nightly Postgres dumps, no point-in-time
   recovery, and no measured RPO or RTO. Say the numbers you do not have.
 
@@ -621,36 +657,33 @@ today.
 Both are reachable by the seeded `Admin` role, which is why section 5 says not to give it to a
 client's staff.
 
-**`GET /api/audit` is not scoped to the caller's tenant.** `?tenant=` is a filter the caller chooses,
-not a boundary the server applies. A caller holding `view_audit_log`, which `Admin` holds by default,
-reads every tenant's audit events on a shared deployment.
-
 **`POST /api/users/{userId}/roles` writes a global role.** `User.RoleIds` is global, and effective
 roles are the union of that and the caller's membership roles in the current tenant, so a role
 assigned there applies in every tenant. It is gated on `manage_user_membership`, which `Admin` holds
-by default, and unlike `POST /api/tenants/members` it does not refuse the SuperAdmin role id. The
-system role ids are deterministic and in the source.
+by default. It does refuse the SuperAdmin role id to a caller who does not already hold SuperAdmin.
 
 The tenant-scoped way to grant a role is `POST /api/tenants/members` and
-`PUT /api/tenants/members/{userId}`, which write only `Membership.RoleIds` and refuse SuperAdmin.
-Until those two surfaces are scoped, a client-facing role must carry no system capabilities at all.
+`PUT /api/tenants/members/{userId}`, which write only `Membership.RoleIds`. Prefer those on a shared
+deployment: a role granted globally follows the user into every tenant they belong to, which is
+rarely what a client-facing role is meant to do.
 
 ### Things a client site usually wants that do not exist
 
-- **No SEO fields** (#111). Title, description and canonical URL are fields you model yourself on
-  every content type.
-- **No URL redirects** (#112). Rebuilding a site breaks its old links, and nothing in barakoCMS
-  catches them.
-- **No media library the client can use** (#113). The Files module stores and serves bytes and has no
-  admin screen at all: no browsing, no picking, no image variants (#100). Uploading is gated on the
-  seeded `Admin` and `SuperAdmin` role names, so a client editor cannot add an image without a role
-  that reaches further than their content.
-- **No form submissions module** (#110). A contact form has nowhere to go.
-- **No content-type blueprints** (#109). A new client starts from an empty schema or from a JSON file
-  you keep yourself. The Portability bundle in step 4 is the workaround, not the feature.
+Shorter than it was. SEO fields (#111), URL redirects (#112), content-type blueprints (#109),
+webhook deliveries (#95), the event stream (#96), image variants (#100) and form submissions (#110)
+have all shipped since this list was written. See [seo-fields.md](seo-fields),
+[url-redirects.md](url-redirects), [blueprints.md](blueprints), [webhooks.md](webhooks),
+[delivery-api.md](delivery-api), [image-variants.md](image-variants) and the
+[BarakoCMS.Forms README](https://github.com/BaryoDev/barakoCMS/blob/master/BarakoCMS.Forms/README.md): a contact form is a content type marked as a
+form, and `POST /api/public/forms/{slug}` stores each submission as a draft entry of it.
+
 - **No starter frontend templates** (#188). `examples/blog-starter` is a worked example, not a
   template you clone.
 - **No localization** (#98). One entry is one language.
+- **No media library screen the client can use.** The Files module stores and serves bytes, and the
+  image variants behind it shipped (#100), but there is still no browsing or picking screen in the
+  console. Uploading takes the `upload_files` capability, so a client editor can be granted it
+  without a role that reaches further than their content.
 
 ### Things about the delivery path itself
 
@@ -662,8 +695,9 @@ Until those two surfaces are scoped, a client-facing role must carry no system c
   least one minor ahead;
   [delivery-api.md](delivery-api) has the rule. It still reaches every client site at once when
   the major ships.
-- **No webhooks and no realtime** (#95, #96). A frontend that caches has to poll or rebuild on a
-  schedule.
+- **Realtime is off unless you turn it on.** Webhooks (#95) and the SSE stream (#96) both shipped,
+  but `Delivery:Events:Enabled` defaults to false and the route answers 404 while it is off, so a
+  frontend that caches polls or rebuilds on a schedule until an operator enables it.
 - **No preview screen in the admin.** `POST /api/preview` exists and there is deliberately no button
   for it, so preview links are minted by the frontend's own code.
   [delivery-api.md](delivery-api) records that as deferred rather than overlooked.
@@ -672,12 +706,11 @@ Until those two surfaces are scoped, a client-facing role must carry no system c
 
 - **The TLS path is not covered by CI** (#308). CI resolves every compose file and asserts the
   production one builds nothing, but certificate issuance on a real VM is verified by hand.
-- **Versioned image tags are amd64 only** (#394).
 - **No CLI** (#169, #345). Everything in this document is barakoBrew or curl. There is no
   reviewable file that configures an instance, which is what would make step 3 through step 5
   repeatable per client instead of retyped.
 - **No per-tenant email settings.** One provider for the deployment.
-- **Custom domains and branding are database writes**, as section 3 says.
+- **Tenant branding is a database write.** Domains are set through the API (section 3); a site's identity and theme belong in content (#793).
 - **Per-field sensitivity can be set when a content type is created but not edited in barakoBrew.**
   Changing it afterwards is `PUT /api/content-types/{name}/fields/{field}/sensitivity`, called
   directly.
@@ -687,6 +720,10 @@ Until those two surfaces are scoped, a client-facing role must carry no system c
 - [multi-tenancy.md](multi-tenancy), what is per tenant and what is shared
 - [access-control.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/access-control.md), the three permission layers and the capability model
 - [delivery-api.md](delivery-api), the anonymous read surface in full
+- [scheduling.md](scheduling), publish, unpublish and sensitivity changes at a set time
+- [site-settings.md](site-settings), the `site` blueprint a site reads its settings from
+- [collection-syncs.md](collection-syncs) and [collection-push.md](collection-push), content
+  kept in step with another source
 - [deploy-in-production.md](deploy-in-production), the production compose procedure
 - [backup-and-restore.md](backup-and-restore), and what is not covered
 - [configuring-email.md](configuring-email), which is a prerequisite for inviting anybody

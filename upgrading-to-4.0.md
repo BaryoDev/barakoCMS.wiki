@@ -1,11 +1,13 @@
 # Upgrading from 3.x to 4.0
 
-4.0 will not boot against a 3.x database until you apply one SQL file. This page is what to run,
+4.0 will not boot against a 3.x database until you apply two SQL files. This page is what to run,
 what each statement does, and what to do when it goes wrong.
 
 The whole sequence, including the rollback below, is proved in CI by `scripts/upgrade-check.sh`,
 which stands up a real 3.21.0 database through the released image, upgrades it, then rolls it back
-and boots 3.21.0 again against the result. If a step here stops being true, that job goes red.
+and boots 3.21.0 again against the result. It checks the schema with both the core host and the
+Suite, and boots the Suite, which is what the published image runs. If a step here stops being
+true, that job goes red.
 
 ## Why there is a migration at all
 
@@ -14,9 +16,19 @@ database sets itself up, but it never alters an existing one. That is deliberate
 (`CreateOrUpdate`) retries a failing migration on every write, so a schema mismatch arrives as
 random 500s on user requests rather than as a failure you can see.
 
-4.0 moved Marten from 8.37 to 9.30. Four database objects changed, so the first boot against a 3.x
-database hits `CreateOnly`, refuses, and exits non-zero. Nothing is written and nothing is lost; the
-host simply does not start.
+4.0 moved Marten from 8.37 to 9.30. Four of core's database objects changed, so the first boot
+against a 3.x database hits `CreateOnly`, refuses, and exits non-zero. Nothing is written and
+nothing is lost; the host simply does not start.
+
+The published image runs the Suite, core plus every module, and two modules need something too.
+Files declares an index on `mt_doc_stored_files.ParentFileId` that 3.x never created. On an existing
+database `CreateOnly` will not add it, and the module schema preflight refuses to start without it,
+naming `Files: public.mt_doc_stored_files`. Forms (new in 4.2) declares a table,
+`mt_doc_public_forms`, that a database from before the module does not have. `CreateOnly` would
+create it on first boot, but `db-assert` below reports it as outstanding until it exists, so the
+Forms file creates it up front and the boot then has nothing to write. A host that loads no module
+(the decaf image, or your own host without Files or Forms) does not need those two files, and
+running them anyway is harmless.
 
 ## Before you start
 
@@ -44,15 +56,53 @@ Stop the 4.0 deploy from starting yet, and with 3.x stopped:
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.0.0/3.x-to-4.0.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.2.0/user-normalized-identity.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/4.2.0/stored-files-parent-index.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.2.0/forms-public-forms.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.3.0/collection-syncs.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.3.0/marten-9-37-event-store-columns.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.4.0/marten-9-38-quick-append-events.sql
 ```
 
-Then confirm the schema matches what 4.0 expects, without starting the server:
+The two Marten files bring the event store up to the Marten version the release you are deploying
+runs. Each explains itself in its header. Skip a file whose directory is newer than that release.
+
+The user file moves the unique indexes on username and email to their lowercased, trimmed forms,
+which is what sign-in compares. If two existing accounts differ only by case, such as
+`Admin@example.com` and `admin@example.com`, it refuses, changes nothing, and lists both accounts by
+id. Rename or remove one of each pair and run it again. It does not pick one for you. A 4.0 or 4.1
+database needs this file too.
+
+The Files file builds the index `CONCURRENTLY`, so it does not block writes to stored files, and
+that is why it runs on its own, without `--single-transaction`. The Forms file creates one empty
+table. Both are safe to run twice.
+
+Then confirm the schema matches what 4.0 expects, without starting the server. The command is an
+argument to the 4.0 image, which hands it to the host instead of booting the web app. With compose,
+from the directory holding your compose file and `.env`:
 
 ```bash
-dotnet barakoCMS.dll db-assert
+docker compose pull
+docker compose run --rm --no-deps app db-assert
+```
+
+The service is `app` in `docker-compose.prod.yml` and `api` in `quickstart/docker-compose.yml`.
+`run` gives the command the service's environment, so it checks the same database the deploy will
+use. Without compose, pass the same connection string and JWT key the deploy uses:
+
+```bash
+docker run --rm \
+  -e ConnectionStrings__DefaultConnection="$CONNECTION_STRING" \
+  -e JWT__Key="$JWT_KEY" \
+  ghcr.io/baryodev/barako-cms:<version> db-assert
 ```
 
 Exit code 0 means you can deploy. Non-zero prints the exact statements still outstanding.
+
+The image runs `BarakoCMS.Suite.dll`. Through 4.1.0 the Suite ignored these commands and started
+the web app against that database instead, so use a tag newer than 4.1.0 for this step even when
+the version you are deploying is older. The decaf image (`barako-cms-decaf`) runs the core host and
+has always answered them.
 
 Now start 4.0 normally.
 
@@ -73,15 +123,50 @@ workflow side effect.
 
 **4.0 exits at startup with `Cannot derive schema migrations ... AutoCreate.CreateOnly`.** The
 migration has not been applied, or only partly. Run `db-assert` to see exactly what is outstanding,
-then apply the file again. It is safe to re-run: every statement in it is idempotent in effect.
+then apply the file again. Most of it is idempotent, but four statements are not: the `DO $guard$`
+block reads `mt_streams.snapshot`, which the first run removes, and the three `mt_streams` column
+changes carry no `IF EXISTS` or `IF NOT EXISTS`. Because the command above runs
+`--single-transaction`, a second run aborts and rolls back rather than leaving the database part
+way. If `db-assert` says the migration is outstanding after a failed run, take the outstanding
+statements from the file by hand rather than re-running the whole thing.
 
-**You need to go back to 3.x.** Stop 4.0, then:
+**You need to go back to 3.x.**
+
+> **Rolling back is lossy, and some of what it drops cannot be recovered afterwards.** Have these
+> to hand *before* you start:
+>
+> - **The email provider API key.** `mt_doc_email_settings` is dropped. The stored key is encrypted
+>   and nothing decrypts it for display, so it cannot be read out first.
+> - **Every connector credential**, for the same reason (`mt_doc_connectors`,
+>   `mt_doc_connector_secrets`).
+> - **An export of your URL redirects, query definitions and request definitions.** Those tables are
+>   dropped and the data is not carried anywhere else.
+>
+> Also lost: queued jobs and workflow runs, the webhook delivery log, and which content types were
+> forms (the submissions themselves are ordinary entries and stay). Every Scheduled entry is
+> rewritten back to Draft, so anything waiting to publish will need rescheduling. Twelve tables are
+> dropped in total; the file lists them with a comment on each.
+
+Stop 4.0, then:
 
 ```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.4.0/rollback-marten-9-38-quick-append-events.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.3.0/rollback-collection-syncs.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.3.0/rollback-marten-9-37-event-store-columns.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.2.0/rollback-user-normalized-identity.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/4.0.0/rollback-to-3.x.sql
 ```
 
+Newest first. An earlier release asserts its own schema and reports a table it does not declare as
+outstanding, so it refuses to boot while `mt_doc_collection_syncs` is still there. Dropping it loses
+the sync schedules and field mappings, which nothing else records; the entries those syncs wrote are
+ordinary content and are untouched.
+
+The user file puts the username and email unique indexes back on the stored values, which is where
+3.x declares them.
+
 That restores the two `mt_streams` columns as NULL, which is what they were, and removes `bdata`.
+It also drops the Files `ParentFileId` index, which the 3.x Suite refuses to start alongside.
 Events appended while 4.0 was running stay: they are ordinary events that 3.x reads fine. The one
 thing rollback cannot preserve is a binary event payload in `bdata`, and barakoCMS opts no event
 into binary serialization, so that column is NULL in every row. Check it if you are unsure:
@@ -96,10 +181,18 @@ The same route applies to any 4.x patch that needs a schema change, which is why
 part of the host rather than a one-off script:
 
 ```bash
-dotnet barakoCMS.dll db-patch upgrade.sql   # writes the delta and its rollback, changes nothing
-dotnet barakoCMS.dll db-assert              # verify only, non-zero when the schema is behind
-dotnet barakoCMS.dll db-apply               # apply it
+# writes the delta and its rollback into the current directory, changes nothing
+docker compose run --rm --no-deps -v "$PWD:/out" --user "$(id -u)" app db-patch /out/upgrade.sql
+# verify only, non-zero when the schema is behind
+docker compose run --rm --no-deps app db-assert
+# apply it
+docker compose run --rm --no-deps app db-apply
 ```
+
+The mount and `--user` are there because the image runs as a non-root user that cannot write to
+your directory otherwise. A host built from the NuGet packages answers the same commands when its
+`Program.cs` ends with `app.RunJasperFxCommands(args)`, as both hosts in this repository do:
+`dotnet YourHost.dll db-assert`.
 
 `db-patch` writes two files: `upgrade.sql` and `upgrade.drop.sql`, the second being the rollback.
 Read both before running either. The point of the reviewed-file route is that a destructive

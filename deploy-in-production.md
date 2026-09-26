@@ -3,6 +3,9 @@
 One `docker compose up -d` on a clean machine, using the images the release workflow publishes.
 Nothing is compiled on the target host.
 
+Not running a VM? App Service, Fargate and Cloud Run are covered in
+[deploy-on-a-managed-platform.md](deploy-on-a-managed-platform).
+
 There is one production compose file, `docker-compose.prod.yml`. The other compose files in this
 repository are for other jobs and say so in their headers:
 
@@ -87,6 +90,10 @@ CORS in the browser and looks like the API is down.
 
 ## Putting a shared cache or CDN in front of it
 
+The shipped production `Caddyfile` is a plain `reverse_proxy` with no cache handler, so a stack
+running only that file reaches Postgres on every public read. This section describes what you put in
+front of it, not something the stack does for you.
+
 The delivery API (`docs/delivery-api.md`) marks its responses `Cache-Control: public, max-age=60`,
 which is an invitation to put a CDN in front of it. Whether that is safe depends on how tenants are
 routed (`docs/multi-tenancy.md`), because the response is cacheable per tenant, not globally.
@@ -140,16 +147,210 @@ one on, add its variables to the `app` service's `environment:` block.
 For the lean core instead of the suite, swap `ghcr.io/baryodev/barako-cms` for
 `ghcr.io/baryodev/barako-cms-decaf` and reference the module packages you want from your own host.
 
+## Client IPs behind Caddy
+
+Rate limiting and the audit log use the client IP that Caddy puts in `X-Forwarded-For`. The app
+believes that header only from Caddy's own address. Caddy and the app share a `proxy` network with a
+fixed subnet, Caddy has a fixed address on it, and the app trusts that one address:
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `PROXY_SUBNET` | `10.87.51.0/28` | the `proxy` network's subnet |
+| `PROXY_ADDRESS` | `10.87.51.2` | Caddy's address on it, and the one address the app trusts |
+| `TRUSTED_PROXY_NETWORK` | empty | an extra trusted range in CIDR notation, if you need one |
+
+If `10.87.51.0/28` is already used on your host, by another Docker network or by a LAN or VPN route,
+set `PROXY_SUBNET` to a free range and `PROXY_ADDRESS` to an address inside it. An overlap with
+another Docker network fails `up` with `Pool overlaps with other one on this address space`. An
+overlap with a host route does not fail anything, it just stops the containers reaching that range,
+so check `ip route` before you pick.
+
+`ForwardedHeadersTests` reads these defaults out of the compose file and checks that a request from
+Caddy's address has its `X-Forwarded-For` honoured and a request from another container does not.
+
+## Postgres on a small server
+
+Postgres ships with settings for a machine of unknown size: `shared_buffers` 128MB,
+`random_page_cost` 4 (a spinning disk), `jit` on. `docker-compose.prod.yml` and the quickstart set
+them for a 2 GB VM that also runs the API, and every value is a variable you can set in `.env`:
+
+| Variable | Default (2 GB) | 4 GB | 8 GB | Postgres stock |
+| --- | --- | --- | --- | --- |
+| `PG_SHARED_BUFFERS` | `512MB` | `1GB` | `2GB` | `128MB` |
+| `PG_EFFECTIVE_CACHE_SIZE` | `1GB` | `2GB` | `5GB` | `4GB` |
+| `PG_WORK_MEM` | `4MB` | `8MB` | `16MB` | `4MB` |
+| `PG_MAX_CONNECTIONS` | `100` | `100` | `100` | `100` |
+| `PG_RANDOM_PAGE_COST` | `1.1` | `1.1` | `1.1` | `4` |
+| `PG_JIT` | `off` | `off` | `off` | `on` |
+
+How the numbers are picked:
+
+- `shared_buffers` is about 25% of the machine's RAM.
+- `effective_cache_size` is a planner hint, not an allocation. It is about 50% of RAM on 2 GB, where
+  the API and console take roughly 400 MB, and closer to 60 to 75% on the larger sizes.
+- `work_mem` is per sort or hash, per connection, so `max_connections` times `work_mem` plus
+  `shared_buffers` has to fit in RAM with room to spare. On 2 GB that is 100 x 4MB + 512MB, about
+  900 MB at the worst case. `max_connections` stays at the stock 100 so the API's connection pool
+  keeps fitting; lowering it can turn a busy minute into `too many clients` errors.
+- `random_page_cost` 1.1 assumes an SSD, which every current cloud VM disk is. On a spinning disk
+  set it back to `4`.
+- `jit` off, because compiling a plan costs more than it saves on the small queries a CMS runs.
+
+None of these allocate at start except `shared_buffers`, and Postgres maps that lazily, so a
+container memory limit below it does not stop Postgres starting. It does let Postgres be killed
+once the buffers fill, so if you cap the container's memory, set `PG_SHARED_BUFFERS` to a quarter of
+that cap. On a server larger than 8 GB, or with other databases on it, size from the table rather
+than the defaults.
+
+These are starting values. The measured numbers for them are recorded in #798.
+
+### Finding slow queries
+
+Both files load `pg_stat_statements`, and a one-shot `postgres-extensions` service creates the
+extension each time the stack starts (a no-op after the first). It runs on an existing volume too,
+which a script in `docker-entrypoint-initdb.d` would not. It exits once done, so `docker compose ps`
+shows it only with `-a`. To see the slowest queries:
+
+```bash
+docker compose -f docker-compose.prod.yml exec postgres psql -U postgres -d barako_cms -c \
+  "SELECT round(mean_exec_time::numeric, 1) AS mean_ms, calls, left(query, 80) AS query
+   FROM pg_stat_statements ORDER BY mean_exec_time DESC LIMIT 10;"
+```
+
+Use your `DB_USER` and `DB_NAME` if you changed them. `SELECT pg_stat_statements_reset();` starts
+the counts again, which is worth doing before a measurement.
+
+### Upgrading to these settings
+
+The next `docker compose -f docker-compose.prod.yml up -d` recreates the `postgres` container with
+the new settings, which is a restart of a few seconds. The data volume is not touched. To keep the
+stock values, set the variables to the "Postgres stock" column in `.env`.
+
+### Measuring delivery
+
+`scripts/delivery-load.py` sends a fixed rate of requests for a fixed time to the list, one entry by
+slug and `GET /api/public/site`, and prints p50, p95 and errors for each. It needs only `python3`:
+
+```bash
+python3 scripts/delivery-load.py --base-url https://$DOMAIN_API --type post --slug hello-world \
+  --rate 1.5 --duration 60
+docker stats --no-stream   # in a second shell while it runs, and again at rest
+```
+
+The API allows 100 requests a minute per client address by default (`RateLimiting:Global`, see "Rate
+limits" below), so from one address a rate above about 1.6 a second measures the limiter instead: requests queue, then come
+back as 429, and the script says so. The default rate of 1.5 stays under it.
+
+`--type` must be publicly deliverable with a published entry at `--slug`, and the site must have a
+published `site` entry; the script checks all three answer 200 before it starts. It exits 1 if any
+request failed. Run it from the VM itself to measure the stack, or from outside to include the
+network and Caddy.
+
+## Rate limits
+
+Every limit is a setting. The defaults are the limits earlier releases hard coded, so an upgrade
+changes nothing until you set one. Each has `PermitLimit` (requests), `WindowSeconds` and
+`QueueLimit` (requests that wait for the next window instead of getting 429):
+
+| Section | Default | Applies to |
+| --- | --- | --- |
+| `RateLimiting:Global` | 100 in 60 seconds, queue 10 | every request, per client IP |
+| `RateLimiting:Auth` | 5 in 900 seconds, queue 0 | login, refresh, OTP and MFA, per client IP |
+| `RateLimiting:Batch` | 20 in 60 seconds, queue 0 | anonymous telemetry batches, per client IP |
+| `RateLimiting:Registration` | 5 in 3600 seconds, queue 0 | registration and its verification, per client IP |
+| `RateLimiting:SiteShare` | 10 in 60 seconds, queue 0 | anonymous share link redemption, per tenant and visitor |
+
+As environment variables on the `app` service, the colon becomes a double underscore:
+
+```yaml
+- RateLimiting__Global__PermitLimit=600
+- RateLimiting__Global__WindowSeconds=60
+```
+
+A zero or negative `PermitLimit` or `WindowSeconds`, a negative `QueueLimit`, or a value that is not
+a whole number stops the host at startup with the setting named. There is no way to turn a limit off.
+Setting `Auth` or `Registration` looser than its default is allowed and logs a warning at startup,
+since those two exist to slow down guessing.
+
+The client IP is the one described in "Client IPs behind Caddy" above. Get that right first, or every
+client shares Caddy's bucket.
+
+### A renderer serving many sites
+
+One barakoPress container renders every site it serves, so all of their reads come from one IP and
+share one global bucket. Give it a key instead:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `RateLimiting__Renderer__Key` | unset | a secret of at least 32 characters. Unset means no renderer partition |
+| `RateLimiting__Renderer__PermitLimit` | `1000` | requests in the renderer's own bucket |
+| `RateLimiting__Renderer__WindowSeconds` | `60` | the window for that bucket |
+| `RateLimiting__Renderer__QueueLimit` | `10` | requests that wait for the next window |
+
+A request with the header `X-Barako-Renderer-Key` equal to the key is counted in one renderer bucket
+instead of its IP's bucket. A missing or wrong key is an ordinary request, counted against its IP. The
+key only affects the global limit: `Auth`, `Batch` and `Registration` stay per IP with or without it.
+The key is compared in constant time and never logged. Keep it in `.env` like the JWT key, and set the
+same value in barakoPress (`CMS_RENDERER_KEY`).
+
+Share link redemption (`POST /api/public/site/share-links/redeem`) is limited per tenant and per
+visitor by `RateLimiting__SiteShare__*` (10 a minute by default). barakoPress redeems server side,
+so every visitor arrives from its IP. A redeem carrying the renderer key may also send
+`X-Barako-Visitor-IP` with the visitor's address, and that address is then the visitor. The header
+must be one IPv4 or IPv6 literal; anything else, or the header without a matching key, is ignored
+and the socket IP is used. The tenant in that bucket is what the request names, `X-Tenant` or else
+the host, because the limiter runs before the tenant is resolved. A caller sending many hosts that
+resolve to one tenant gets a bucket per host, so for that caller the ceiling is the global limit.
+
+A renderer behind a proxy should use the key rather than rely on `X-Forwarded-For`. Trusting another
+proxy's forwarded header widens who can choose the client IP; the key is a secret only the renderer
+holds.
+
+`RateLimitSetupTests` covers the defaults, the startup failures, the renderer bucket and a wrong key.
+
+## Content type field limit
+
+A content type may hold at most 200 fields. Creating one with more, or adding a field that would take
+it past the limit, is refused with 400. Raise or lower it with `ContentTypes:MaxFields`
+(`ContentTypes__MaxFields` in compose); a value below 1 is treated as 1. A type already stored with
+more fields than the limit keeps working, and only adding fields to it is refused.
+`FieldCountCapTests` covers this.
+
 ## Upgrading
 
 ```bash
 docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml run --rm --no-deps app db-assert
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-Change `BARAKO_TAG` first. Schema migrations run on start. Read
-[upgrading-to-4.0.md](upgrading-to-4.0) before moving to 4.0, which does not boot without its
-migration.
+Change `BARAKO_TAG` first, then run `db-assert` between the pull and the `up`. It exits 0 when the
+database already holds every object the new build declares, and non-zero listing what is
+outstanding.
+
+That middle step is not optional on an existing database. A new table is created on start, but an
+existing table is never altered: production runs `AutoCreate.CreateOnly`. So a release carrying a
+change to a table you already have does not migrate it and does not skip it either, it throws on
+start and the container restarts forever, with the previous one already gone. Releases that need
+this ship the SQL in `migrations/<version>/`; apply it while the old build is still serving, then
+`up`.
+
+Read [upgrading-to-4.0.md](upgrading-to-4.0) before moving to 4.0, which does not boot without
+its migration.
+
+### Upgrading past 4.0.2: the trusted proxy
+
+Before 4.0.2 this file trusted `X-Forwarded-For` from anything in `172.16.0.0/12`, which is every
+container on a default Docker bridge. It now trusts only Caddy's address (see "Client IPs behind
+Caddy" above). The next `up -d` creates the `proxy` network and recreates `caddy` and `app` on it.
+Postgres and its volume are not touched.
+
+- **You never set `TRUSTED_PROXY_NETWORK`.** Nothing to do. Caddy moves to `PROXY_ADDRESS` and the
+  app trusts that address, so client IPs keep working. If `up` fails with a pool overlap, set
+  `PROXY_SUBNET` and `PROXY_ADDRESS` as described above.
+- **You set `TRUSTED_PROXY_NETWORK`.** It is still applied, so everything you trusted before is still
+  trusted, and Caddy's new address is trusted on top. To close the gap this release is about, remove
+  it from `.env` unless it names something other than Caddy that you do need.
 
 ## Backups
 
@@ -163,9 +364,9 @@ backup, so do it once before you have data worth keeping.
 ## Known rough edges
 
 - **Pick a tag your machine can run.** The `3.21.0` version tags of both images are
-  `linux/amd64` only, and so is `barako-cms-decaf:latest`. `barako-cms:latest` carries both amd64
-  and arm64. On an arm64 host (Ampere, Graviton, an Apple laptop) pinning `BARAKO_TAG=3.21.0`
-  fails the pull with `no matching manifest for linux/arm64/v8`. Check before you pin:
+  `linux/amd64` only. Every tag from `4.0.0` on, and `:latest` of both images, carries amd64 and
+  arm64. On an arm64 host (Ampere, Graviton, an Apple laptop) pinning `BARAKO_TAG=3.21.0`
+  fails the pull with `no matching manifest for linux/arm64/v8`. Check before you pin an older tag:
 
   ```bash
   bash scripts/check-image-platforms.sh ghcr.io/baryodev/barako-cms:$BARAKO_TAG
@@ -176,18 +377,16 @@ backup, so do it once before you have data worth keeping.
   carry both architectures while the other does not. That is the same check the release workflow runs on every tag it publishes, and CI proves it
   fails on `3.21.0`. Tracked as #394.
 
-  `barako-admin` has the same problem today (`3.21.0` is amd64 only), and worse: nothing publishes
-  it right now. The workflow that built it lived in this repository and was removed when the console
-  split out; none has been re-created in
-  [BaryoDev/barakoBrew](https://github.com/BaryoDev/barakoBrew) yet (barakoBrew#23). So `3.21.0` is
-  the last tag anyone built, this repository has no way to fix it, and there is no `4.0` tag of
-  `barako-admin` and there will not be one from here. Once barakoBrew#23 lands, publishing is that
-  repository's workflow to run.
+  The console image has the same problem on its old name: `barako-admin:3.21.0` is amd64 only. It
+  was the last tag built in this repository before the console split out, and this repository has
+  no way to fix it. The console is published from
+  [BaryoDev/barakoBrew](https://github.com/BaryoDev/barakoBrew) now, as
+  `ghcr.io/baryodev/barako-brew` from barakoBrew 1.2.0 (also pushed as `barako-admin` until 2.0.0),
+  and its publish workflow runs the same platform check. Do not pin the console to `3.21.0`.
 
-  The next release published through the gate (4.0.0) fixes `barako-cms` and `barako-cms-decaf`:
-  both platforms are built and the release workflow refuses to publish either image's versioned
-  tag or `:latest` unless `docker manifest inspect` shows both. Until then, check before you pin.
-  That gate is specific to this repository's own images and does not extend to `barako-admin`.
+  Since `4.0.0` the release workflow builds both platforms for `barako-cms` and `barako-cms-decaf`
+  and refuses to publish either image's versioned tag or `:latest` unless the pushed manifest shows
+  both. That gate covers this repository's own images; barakoBrew runs its own on the console image.
 
 - **The first nightly-backup container logs a failure** (#395). `db-backup` starts as soon as Postgres is
   healthy and takes a proof backup immediately, which on a fresh stack races the API's schema
