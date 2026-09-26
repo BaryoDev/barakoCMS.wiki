@@ -53,7 +53,3 @@
 - [Webhooks](webhooks)
 - [Workflow runs and how long they are kept](workflow-runs)
 
-**Design notes and plans**
-
-- [Review rules](review-rules)
-
