@@ -27,6 +27,7 @@
 - [Collections filled from outside](collection-syncs)
 - [Public delivery API](delivery-api)
 - [Event-sourced content types](event-sourced-content-types)
+- [Field hints, sections and roles](field-hints-and-roles)
 - [Image variants](image-variants)
 - [Money fields](money-fields)
 - [Scheduling publish, unpublish and sensitivity](scheduling)

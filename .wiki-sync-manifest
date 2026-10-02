@@ -16,6 +16,7 @@ delivery-api.md
 deploy-in-production.md
 deploy-on-a-managed-platform.md
 event-sourced-content-types.md
+field-hints-and-roles.md
 idempotency.md
 image-variants.md
 module-inventory.md
