@@ -8,6 +8,29 @@ Retry is not here. Delivery is retried by the workflow runner today (up to five 
 backoff, see `docs/workflow-runs.md`), and a proper retry with dead-lettering arrives with the job
 queue in #106.
 
+## The body
+
+```json
+{
+  "event": "Published",
+  "contentId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "contentType": "post",
+  "status": "Published",
+  "data": { "Title": "Hello" },
+  "createdAt": "2026-10-01T08:00:00Z",
+  "updatedAt": "2026-10-02T09:30:00Z"
+}
+```
+
+`event` is the trigger that fired the workflow (`Created`, `Updated`, `Published`, `Unpublished`,
+`Deleted` or `transition:<Name>`), so one URL behind several events can tell them apart. A webhook
+inside a `Conditional` action carries the same `event` as the run it belongs to. `data`
+holds the fields the content type marks Public, and is empty for an entry that is itself Sensitive
+or Hidden.
+
+A `Deleted` delivery is about an entry that no longer exists, so its body is `event`, `contentId`
+and `contentType` only. There is no `status`, `data`, `createdAt` or `updatedAt` to send.
+
 ## The secret
 
 Add a `Secret` parameter to the action:
@@ -30,8 +53,16 @@ action decrypts it, at the moment of sending.
 The same applies to any action parameter whose name reads as a credential (`Password`, `Token`,
 `ApiKey`, `AccessKey`, `PrivateKey`, `Credential` and similar, matched as a substring). Those are
 encrypted on save too, and the runner decrypts them just before the action runs, so a custom action
-reads them as it always did. Only `Secret` reaches the action still encrypted. Workflows stored in
-clear before 4.2 are encrypted in place when the API starts.
+reads them as it always did. Only `Secret` reaches the action still encrypted. The child actions a
+Conditional carries in `ThenActions` and `ElseActions` are treated the same way, at any depth: their
+credentials are encrypted on save, left out of what the API returns (each child carries a
+`SecretSet` flag instead), and decrypted just before the child runs. A branch that is not a JSON
+array of actions the Conditional can run (each an object, parameter values as text, no repeated
+property name) is stored as it was sent, is not run and is not returned; the action's
+`unreadableBranches` names it, and the startup pass logs a warning naming it. Credential
+parameters on a workflow's own actions that were stored in clear before 4.2 are encrypted in place
+when the API starts. With `Tenancy:DatabaseEnforcement` on, that pass visits registered tenants and
+the default partition only (see [tenancy-at-the-database.md](tenancy-at-the-database)).
 
 If `Secrets:Key` is rotated, stored secrets can no longer be decrypted. The action then refuses to
 send rather than sending unsigned, marks the attempt as a permanent failure with that reason, and

@@ -1,4 +1,6 @@
 # Pages written by scripts/wiki-sync.sh. Deleting a line here orphans that page.
+Docs.md
+_Sidebar.md
 approval-by-configuration.md
 background-jobs.md
 backup-and-restore.md
@@ -12,7 +14,6 @@ delivering-a-client-project.md
 delivery-api.md
 deploy-in-production.md
 deploy-on-a-managed-platform.md
-Docs.md
 event-sourced-content-types.md
 idempotency.md
 image-variants.md
@@ -22,7 +23,6 @@ scanning-uploads.md
 scheduling.md
 seo-fields.md
 session-and-token-storage.md
-_Sidebar.md
 site-settings.md
 tenancy-at-the-database.md
 upgrading-to-4.0.md
