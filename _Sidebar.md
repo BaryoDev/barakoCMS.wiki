@@ -48,6 +48,7 @@
 
 - [Background jobs](background-jobs)
 - [Backup and restore](backup-and-restore)
+- [Connectors](connectors)
 - [Inbound idempotency](idempotency)
 - [Reporting which modules an instance runs](module-inventory)
 - [Webhooks](webhooks)
