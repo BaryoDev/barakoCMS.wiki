@@ -28,6 +28,7 @@
 - [Public delivery API](delivery-api)
 - [Event-sourced content types](event-sourced-content-types)
 - [Image variants](image-variants)
+- [Money fields](money-fields)
 - [Scheduling publish, unpublish and sensitivity](scheduling)
 - [SEO fields](seo-fields)
 - [Site settings](site-settings)

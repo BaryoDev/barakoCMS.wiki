@@ -19,6 +19,7 @@ event-sourced-content-types.md
 idempotency.md
 image-variants.md
 module-inventory.md
+money-fields.md
 multi-tenancy.md
 scanning-uploads.md
 scheduling.md
