@@ -62,5 +62,6 @@
 
 **Other**
 
+- [Inline image fields](inline-image-fields)
 - [Tracing and the correlation id](tracing)
 

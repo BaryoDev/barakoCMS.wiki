@@ -20,6 +20,7 @@ field-hints-and-roles.md
 file-fields.md
 idempotency.md
 image-variants.md
+inline-image-fields.md
 migrations.md
 module-inventory.md
 money-fields.md
