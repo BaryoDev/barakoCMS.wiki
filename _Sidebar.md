@@ -56,3 +56,7 @@
 - [Webhooks](webhooks)
 - [Workflow runs and how long they are kept](workflow-runs)
 
+**Other**
+
+- [Tracing and the correlation id](tracing)
+
