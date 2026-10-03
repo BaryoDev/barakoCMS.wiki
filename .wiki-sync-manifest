@@ -30,6 +30,7 @@ seo-fields.md
 session-and-token-storage.md
 site-settings.md
 tenancy-at-the-database.md
+token-fields.md
 tracing.md
 uniqueness-rules.md
 upgrading-to-4.0.md

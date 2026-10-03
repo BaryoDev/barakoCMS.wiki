@@ -34,6 +34,7 @@
 - [Scheduling publish, unpublish and sensitivity](scheduling)
 - [SEO fields](seo-fields)
 - [Site settings](site-settings)
+- [Token fields](token-fields)
 - [Uniqueness rules](uniqueness-rules)
 - [URL redirects](url-redirects)
 
