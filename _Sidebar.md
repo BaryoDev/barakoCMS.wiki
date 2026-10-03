@@ -54,6 +54,7 @@
 - [Backup and restore](backup-and-restore)
 - [Connectors](connectors)
 - [Inbound idempotency](idempotency)
+- [Migrations](migrations)
 - [Reporting which modules an instance runs](module-inventory)
 - [Webhooks](webhooks)
 - [Workflow runs and how long they are kept](workflow-runs)
