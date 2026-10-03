@@ -30,6 +30,7 @@ session-and-token-storage.md
 site-settings.md
 tenancy-at-the-database.md
 tracing.md
+uniqueness-rules.md
 upgrading-to-4.0.md
 url-redirects.md
 webhooks.md
