@@ -1,8 +1,9 @@
 # Configuration
 
-Every setting barakoCMS reads. Written from the 4.0.1 source, then brought up to 4.4.1: the keys
-added since (rate limits, collection syncs, the content type field cap, the Forms and Pages modules)
-and the `CORS:AllowedOrigins` default were checked against the v4.4.1 tag. Each key is given in
+Every setting barakoCMS reads. Written from the 4.0.1 source, then brought up to 4.6.0: the keys
+added in 4.5.0 and 4.6.0 (tenancy mode, tenant domains in CORS, tracing, workflow concurrency and
+email attachments, configured rate limit policies, OpenID Connect sign-in, form email verification
+and per-form limits, import caps) were checked against the v4.6.0 tag. Each key is given in
 config form (`Jwt:Key` style, what you put in `appsettings.json`) and environment form (replace each
 `:` with a double underscore). An array element takes an index: `ForwardedHeaders__KnownNetworks__0`.
 
@@ -66,6 +67,13 @@ production
 Schema handling is not configurable: Development uses Marten's `CreateOrUpdate`, everything else uses
 `CreateOnly`, which creates missing objects and never alters an existing one.
 
+Migrations have no setting of their own either. Since 4.6.0 the shipped SQL files are applied by
+`db-migrate`, an argument to the image like `db-assert`, run with the API stopped. It records each
+file in the `public.barako_migrations` ledger table and connects the way the app does, so give it the
+same `ConnectionStrings__DefaultConnection` and `JWT__Key` the deploy uses. A module's files run only
+where that module is enabled. See
+[docs/migrations.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/migrations.md).
+
 ## Auth and tokens
 
 | Key | Environment | What it does | Default | Refuses to start without it |
@@ -75,7 +83,7 @@ Schema handling is not configurable: Development uses Marten's `CreateOrUpdate`,
 | `JWT:Audience` | `JWT__Audience` | Audience claim, validated on every token | `https://localhost:7049/` | No |
 | `Auth:RequireEmailVerification` | `Auth__RequireEmailVerification` | Self-registration must prove its address | `true` | Yes when set to `false` without the acknowledgement below |
 | `Auth:AcknowledgeUnverifiedRegistration` | `Auth__AcknowledgeUnverifiedRegistration` | Confirms you meant to turn verification off | `false` | See above |
-| `Auth:LegacyRoleFallback` | `Auth__LegacyRoleFallback` | Fall back to role names when a capability check fails | `false` | No |
+| `Auth:LegacyRoleFallback` | `Auth__LegacyRoleFallback` | Fall back to role names when a capability check fails. Since 4.6.0 this also lets the role names Admin and SuperAdmin read and delete other users' private files, where `manage_all_files` decides otherwise | `false` | No |
 | `Roles:RefuseUnknownCapabilities` | `Roles__RefuseUnknownCapabilities` | Reject a role write naming a capability this instance does not know | `false` | No |
 | `DeviceTrust:Enforce` | `DeviceTrust__Enforce` | Password sign-in requires a trusted device (DeviceTrust module) | `false` | No |
 | `Branding:AppName` | `Branding__AppName` | Name used in OTP issuers and security emails | `BarakoCMS` | No |
@@ -145,6 +153,7 @@ unrelated controls
 | Key | Environment | What it does | Default | Refuses to start without it |
 |---|---|---|---|---|
 | `CORS:AllowedOrigins` | `CORS__AllowedOrigins` | Comma-separated browser origins allowed with credentials | empty. Outside Development, no configured origins means no cross-origin access at all. In Development an empty value falls back to `http://localhost:3000,http://localhost:3001,https://localhost:7049` | No |
+| `CORS:AllowTenantDomains` | `CORS__AllowTenantDomains` | Also allow `https://` plus a domain an active tenant holds, or its `www.` form, matched exactly. Such an origin never gets credentials. Anything but a true value leaves it off | `false` | No |
 | `AllowedHosts` | `AllowedHosts` | Semicolon-separated `Host` headers the API answers to | `*` (any) | No |
 | `App:BaseUrl` | `App__BaseUrl` | This deployment's public origin, used for every absolute link the API hands out | empty | No when unset, but with `AllowedHosts` at `*` the feed and sitemap then answer 503 instead of guessing an origin. A malformed value throws per request instead; see below |
 | `ForwardedHeaders:Enabled` | `ForwardedHeaders__Enabled` | Read `X-Forwarded-For` and `X-Forwarded-Proto` | `false` | Yes when on and neither known-proxy list is set |
@@ -155,13 +164,20 @@ unrelated controls
 | `Hsts:IncludeSubDomains` | `Hsts__IncludeSubDomains` | Adds `includeSubDomains` | `false` | No |
 | `Multitenancy:RefuseUnknownHosts` | `Multitenancy__RefuseUnknownHosts` | Refuse a host matching no tenant instead of serving the default tenant | `false` | No |
 | `Multitenancy:CacheDuration` | `Multitenancy__CacheDuration` | How long the domain-to-tenant map is cached | 5 minutes | No |
+| `Tenancy:Mode` | `Tenancy__Mode` | `Single` or `Multi`. In `Multi` only registered, active tenants are served: a request naming no tenant, an unknown slug or an inactive tenant gets 404, and the default partition or an unregistered slug gets no token and accepts no API key. Register a tenant and join it before switching | `Single` | Yes for a value that is not a mode |
 
 Before 4.3.0 the localhost fallback applied in every environment, so a production deployment that
 forgot this key accepted credentialed requests from those three localhost ports. A deployment with a
 browser client now has to set it, and one without sees a CORS error rather than a hole.
 
-`CORS:AllowedOrigins` also governs which response headers scripts may read: `ETag` and
-`X-Api-Contract-Version` are exposed to every allowed origin.
+`CORS:AllowedOrigins` also governs which response headers scripts may read: `ETag`,
+`X-Api-Contract-Version` and `X-Delivery-Contract-Version` are exposed to every allowed origin.
+
+`CORS:AllowTenantDomains` is off by default, so the allowed origins stay exactly
+`CORS:AllowedOrigins` until it is set. A tenant domain is `https` only, with no port, path, wildcard,
+IP literal or other subdomain. With it on, responses carry `Vary: Origin`, and a domain saved on a
+tenant passes on that instance at once and on others within `Multitenancy:CacheDuration`
+([TenantDomainCorsPolicyProvider.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Infrastructure/Security/TenantDomainCorsPolicyProvider.cs)).
 
 Leaving `AllowedHosts` at `*` is what makes `App:BaseUrl` necessary. With host filtering wide open
 the API will not build links from the caller's `Host` header, so it returns nothing rather than let
@@ -327,7 +343,7 @@ scanner that cannot be reached gets 503, so a test upload tells you which state 
 | `Lifecycle:EnforceTransitions` | `Lifecycle__EnforceTransitions` | Refuse a transition whose `From` state does not match, with 409 | `true` | No |
 | `Lifecycle:AllowSelfTransition:{name}` | `Lifecycle__AllowSelfTransition__{name}` | Let the creator of an entry run the named transition on it | `false` | No |
 | `PublicDelivery:RequireAcknowledgement` | `PublicDelivery__RequireAcknowledgement` | Turning public delivery on for a type needs `acknowledgeExposure` | `false` | No |
-| `Sensitivity:Mode` | `Sensitivity__Mode` | Sensitivity enforcement mode; an unparseable value falls back to the default | `SensitiveOnly` | No |
+| `Sensitivity:Mode` | `Sensitivity__Mode` | `Off` (no scrubbing) or `SensitiveOnly` (scrub fields marked Sensitive or Hidden). An unparseable value falls back to the default | `SensitiveOnly` | Yes for `All`, which is declared but not implemented |
 | `Delivery:MaxRadiusKm` | `Delivery__MaxRadiusKm` | Widest `near` radius a public query may ask for; a non-positive value reads as unset | `1000` | No |
 | `Delivery:Events:Enabled` | `Delivery__Events__Enabled` | The anonymous SSE content-change stream | `false` | No |
 | `Delivery:Events:MaxConnections` | `Delivery__Events__MaxConnections` | Open streams across all tenants; the next gets 503 | `100` | No |
@@ -339,14 +355,28 @@ scanner that cannot be reached gets 503, so a test upload tells you which state 
 | `Blueprints:Path` | `Blueprints__Path` | Directory of custom `*.json` content-type blueprints, read on every list | unset | No |
 | `ContentTypes:MaxFields` | `ContentTypes__MaxFields` | The most fields one content type may hold, applied when a type is created, when SEO fields are added and on a Portability import. A type already stored with more keeps working; only growth is refused | `200` | No |
 | `CollectionSyncs:Enabled` | `CollectionSyncs__Enabled` | The background sweep that runs collection syncs on their schedule. Off, a sync can still be run from the API | `true` | No |
+| `CollectionSyncs:RunLockWaitSeconds` | `CollectionSyncs__RunLockWaitSeconds` | How long a run started from the API waits for another run filling the same collection, then answers 409. Held between 0 and 30; 0 answers 409 at once | `5` | Yes when it is not a number |
+| `Import:MaxRecords` | `Import__MaxRecords` | The most records one `POST /api/import/content` request may hold; more is a 400. Zero or less reads as unset | `5000` | No |
+| `Portability:MaxImportRecords` | `Portability__MaxImportRecords` | The most entries one bundle import may hold. Zero or less reads as unset. The 500 type cap is fixed | `5000` | No |
 | `Erasure:Mode` | `Erasure__Mode` | `Delete`, `None` or `CryptoShred` | `Delete` | Yes for an unrecognised value, for `CryptoShred` (not implemented), and for `None` without the acknowledgement below |
 | `Erasure:AcknowledgeNoErasure` | `Erasure__AcknowledgeNoErasure` | Confirms you meant `Erasure:Mode=None` | `false` | See above |
+
+`Sensitivity:Mode` decides whether masking happens, not who sees through it. Since 4.6.0 a Sensitive
+value is shown to a role holding `view_sensitive`, a Hidden one to a role holding `view_hidden`, and
+both to the seeded SuperAdmin role by its id. The role names `HR` and `SuperAdmin` no longer count.
+That is a role grant, not a setting, so there is no key for it
+([SensitivityService.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Infrastructure/Services/SensitivityService.cs)).
 
 ## Workflows, webhooks and jobs
 
 | Key | Environment | What it does | Default | Refuses to start without it |
 |---|---|---|---|---|
 | `Workflows:RunnerEnabled` | `Workflows__RunnerEnabled` | The background workflow runner | `true` | No |
+| `Workflows:RunnerConcurrency` | `Workflows__RunnerConcurrency` | How many workflow actions one node runs at once. Actions of one run still go one at a time | `1` | Yes outside 1 to 20 |
+| `Workflows:BacklogIntervalSeconds` | `Workflows__BacklogIntervalSeconds` | How often the runner measures the backlog gauges on `/metrics`. 0 turns the measurement off | `30` | Yes outside 0 to 3600 |
+| `Workflows:Email:Attachments:MaxCount` | `Workflows__Email__Attachments__MaxCount` | Most files one workflow email may attach. 0 turns attachments off | `5` | No. A value that is not a whole number of zero or more fails every email with attachments, naming the key |
+| `Workflows:Email:Attachments:MaxFileBytes` | `Workflows__Email__Attachments__MaxFileBytes` | Largest single attachment | 10 MB | Same as above |
+| `Workflows:Email:Attachments:MaxTotalBytes` | `Workflows__Email__Attachments__MaxTotalBytes` | Largest total of one email's attachments | 15 MB | Same as above |
 | `Workflows:Retention:Enabled` | `Workflows__Retention__Enabled` | Sweep old workflow runs | `true` | No |
 | `Workflows:Retention:Succeeded` | `Workflows__Retention__Succeeded` | Days to keep a succeeded run | `7` | No |
 | `Workflows:Retention:Failed` | `Workflows__Retention__Failed` | Days to keep a failed run | `90` | No |
@@ -375,12 +405,27 @@ Raising `Auth` or `Registration` above its default logs a warning at startup.
 | `Registration` | self-registration and its verification | client IP | 5 / 3600 s / 0 |
 | `Renderer` | requests carrying the renderer key, in place of `Global` | one shared bucket | 1000 / 60 s / 10 |
 | `SiteShare` | anonymous share link redemption | tenant and visitor | 10 / 60 s / 0 |
+| `Delivery` | the public delivery routes, on top of `Global`. A request with the renderer key stays in the renderer bucket | client IP | off until `PermitLimit` is set, then window 60 s and queue 0 unless set |
+| `ApiKey` | every request an API key authenticated | the API key | off until `PermitLimit` is set, then window 60 s and queue 0 unless set |
+
+`Delivery` and `ApiKey` are opt-in, so an upgrade refuses nothing it served before. Setting their
+`WindowSeconds` or `QueueLimit` without `PermitLimit` stops startup, since it would read as a limit
+that is on while it is off.
+
+Since 4.6.0 a route in a module or the host can name a limit defined in configuration, with
+`RequireRateLimiting("{name}")`. A policy under `RateLimiting:Policies:{name}` takes the same three
+keys plus `Partition`. A route naming a policy nobody defined stops startup, naming the route and
+the policy. The names `auth`, `telemetry`, `registration`, `site-share`, `delivery`, `logout` and
+`tls-ask` are built in and cannot be used, in any case
+([RateLimitSetup.cs](https://github.com/BaryoDev/barakoCMS/blob/master/barakoCMS/Infrastructure/Security/RateLimitSetup.cs)).
 
 | Key | Environment | What it does | Default | Refuses to start without it |
 |---|---|---|---|---|
 | `RateLimiting:{Name}:PermitLimit` | `RateLimiting__Global__PermitLimit` and so on | Requests allowed per window | see the table above | Yes when zero or negative, or not a whole number |
 | `RateLimiting:{Name}:WindowSeconds` | `RateLimiting__Global__WindowSeconds` | Window length | see above | Yes when zero or negative |
 | `RateLimiting:{Name}:QueueLimit` | `RateLimiting__Global__QueueLimit` | Requests held for the next window instead of refused | see above | Yes when negative |
+| `RateLimiting:Policies:{name}:PermitLimit` | `RateLimiting__Policies__{name}__PermitLimit` | Requests allowed per window for a named policy. `WindowSeconds` and `QueueLimit` sit beside it, defaulting to 60 and 0 | none, it is required | Yes when missing, zero or negative |
+| `RateLimiting:Policies:{name}:Partition` | `RateLimiting__Policies__{name}__Partition` | What the policy counts against: `Ip`, `User` or `ApiKey` | `Ip` | Yes for any other value |
 | `RateLimiting:Renderer:Key` **secret** | `RateLimiting__Renderer__Key` | A request whose `X-Barako-Renderer-Key` header matches is counted in the `Renderer` bucket instead of its IP's global bucket. With it, `X-Barako-Visitor-IP` names the visitor for `SiteShare`. Only the global limit and `SiteShare` honour it; `Auth`, `Batch` and `Registration` stay per IP | unset, which means no renderer bucket | Yes when set and shorter than 32 characters |
 
 A rejected request gets 429.
@@ -398,6 +443,18 @@ A rejected request gets 429.
 | `HealthChecks:MaxProjectionLagEvents` | `HealthChecks__MaxProjectionLagEvents` | Projection lag tolerated before the workflow projection check reports Degraded | `1000` | No |
 | `Metrics:ScrapeKey` **secret** | `Metrics__ScrapeKey` | See Secrets above. Unset means `/metrics` refuses everyone | unset | No |
 | `Kubernetes:Enabled` | `Kubernetes__Enabled` | Cluster monitoring behind `/api/monitoring/k8s`. A `SystemSetting` row of the same key overrides configuration | `false` | No |
+| `Tracing:Otlp:Endpoint` | `Tracing__Otlp__Endpoint` | The collector's OTLP endpoint. Setting it turns OpenTelemetry tracing on | unset, which registers no tracer and opens no connection | Yes when set and not an absolute `http` or `https` URL |
+| `Tracing:Otlp:Protocol` | `Tracing__Otlp__Protocol` | `grpc` or `http/protobuf` | `grpc` | Yes for any other value |
+| `Tracing:Otlp:Headers` **secret** | `Tracing__Otlp__Headers` | Headers sent with every export, as `name=value,name=value` | unset | No |
+| `Tracing:Otlp:TimeoutSeconds` | `Tracing__Otlp__TimeoutSeconds` | How long one export may take before its spans are dropped | `10` | Yes outside 1 to 60 |
+| `Tracing:ServiceName` | `Tracing__ServiceName` | The `service.name` spans are reported under | `barakocms` | No |
+| `Tracing:SampleRatio` | `Tracing__SampleRatio` | Share of traces started here that are recorded. An incoming `traceparent` decides for itself | `1.0` | Yes outside 0 to 1 |
+| `Tracing:MaxQueueSize` | `Tracing__MaxQueueSize` | Finished spans that may wait for export; a span that finds it full is dropped | `2048` | Yes outside 1 to 65536 |
+
+A collector that is down costs spans, not requests: export runs on a background thread with the
+bounded queue and timeout above. The request path, the query string and outbound URLs are not
+exported. Every attribute a span carries is listed in
+[docs/tracing.md](https://github.com/BaryoDev/barakoCMS/blob/master/docs/tracing.md).
 
 `/health`, `/health/live` and `/health/ready` are always mapped and are not configurable. Only the
 memory check is tagged `live`; the database, disk, memory and startup-seeding checks are `ready`.
@@ -413,6 +470,16 @@ memory check is tagged `live`; the database, disk, memory and startup-seeding ch
 | `LinkedIn:ClientId` / `LinkedIn:ClientSecret` **secret** | `LinkedIn__ClientId` / `LinkedIn__ClientSecret` | LinkedIn sign-in | unset | No |
 | `{Provider}:Enabled` | `{Provider}__Enabled` | Set to `false` to keep one configured provider dark | unset | No |
 | `Facebook:TrustUnverifiedEmail` | `Facebook__TrustUnverifiedEmail` | Treat a Facebook address as verified | `false` | No |
+| `Oidc:Providers:{name}:ClientId` | `Oidc__Providers__{name}__ClientId` | Any OpenID Connect provider, served at `/api/auth/oidc/{name}/start` and `/callback`. A provider is on when its client id is set. `{name}` is 1 to 32 characters of a-z, 0-9 and hyphen. At most 20 are on, taken in name order | unset | No. A provider with a client id but a bad `Authority` or no `ClientSecret` stays off and is named in the startup log |
+| `Oidc:Providers:{name}:ClientSecret` **secret** | `Oidc__Providers__{name}__ClientSecret` | Its client secret | unset | See above |
+| `Oidc:Providers:{name}:Authority` | `Oidc__Providers__{name}__Authority` | Where the discovery document is fetched. An absolute `https` URL with no query or fragment | unset | See above |
+| `Oidc:Providers:{name}:Issuer` | `Oidc__Providers__{name}__Issuer` | The issuer the discovery document must name, for a provider whose issuer is a template such as `{tenantid}` | the authority | See above |
+| `Oidc:Providers:{name}:Scopes` | `Oidc__Providers__{name}__Scopes` | Space-separated scopes; `openid` is always added | `openid email profile` | No |
+| `Oidc:Providers:{name}:DisplayName` | `Oidc__Providers__{name}__DisplayName` | Name shown for the provider, cut at 100 characters | the provider name | No |
+| `Oidc:Providers:{name}:EmailVerifiedClaim` | `Oidc__Providers__{name}__EmailVerifiedClaim` | The id token claim that says the address is verified. It decides which local account a first sign-in lands on | `email_verified` | No |
+| `Oidc:Providers:{name}:Enabled` | `Oidc__Providers__{name}__Enabled` | Set to `false` to keep one configured provider dark | unset | No |
+| `Oidc:RateLimit:PermitLimit` | `Oidc__RateLimit__PermitLimit` | Start and callback requests per client IP per window, across OIDC providers. A value that is not a number above zero reads as unset | `20` | No |
+| `Oidc:RateLimit:WindowSeconds` | `Oidc__RateLimit__WindowSeconds` | That window | `300` | No |
 | `Modules:AI:Enabled` (legacy `Ai:Enabled`) | `Modules__AI__Enabled` | Semantic search module | `false` | No |
 | `Modules:AI:EmbeddingBaseUrl` | `Modules__AI__EmbeddingBaseUrl` | Embedding server base URL | `http://localhost:11434` | No |
 | `Modules:AI:EmbeddingModel` | `Modules__AI__EmbeddingModel` | Embedding model name | `nomic-embed-text` | No |
@@ -423,7 +490,17 @@ memory check is tagged `live`; the database, disk, memory and startup-seeding ch
 | `Modules:Analytics.Umami:PublicUrl` | `Modules__Analytics.Umami__PublicUrl` | Public URL of the tracking script, for the copy-paste snippet | falls back to `BaseUrl` | No |
 | `Modules:Forms:PermitLimit` | `Modules__Forms__PermitLimit` | Form submissions per client IP per window, across every form | `5` | No |
 | `Modules:Forms:WindowSeconds` | `Modules__Forms__WindowSeconds` | That window | `600` | No |
+| `Modules:Forms:PerForm:{slug}:PermitLimit` | `Modules__Forms__PerForm__{slug}__PermitLimit` | A submit limit of its own for one form, per client IP. That form then leaves the shared limit | the shared `PermitLimit` | Yes when not a whole number above zero |
+| `Modules:Forms:PerForm:{slug}:WindowSeconds` | `Modules__Forms__PerForm__{slug}__WindowSeconds` | That form's window | the shared `WindowSeconds` | Same as above |
 | `Modules:Forms:MaxFieldLength` | `Modules__Forms__MaxFieldLength` | The longest string a submitted field may hold | `10000` | No |
+| `Modules:Forms:EmailVerification:CodeLifetimeMinutes` | `Modules__Forms__EmailVerification__CodeLifetimeMinutes` | How long an email verification code works. Applies only to a form with `verifyEmailField` set | `10` | Yes for any `EmailVerification` value below 1 |
+| `Modules:Forms:EmailVerification:MaxAttempts` | `Modules__Forms__EmailVerification__MaxAttempts` | Checks one code survives, right or wrong | `5` | See above |
+| `Modules:Forms:EmailVerification:RequestsPerClient` | `Modules__Forms__EmailVerification__RequestsPerClient` | Code requests per client IP per window, across every form | `5` | See above |
+| `Modules:Forms:EmailVerification:RequestWindowSeconds` | `Modules__Forms__EmailVerification__RequestWindowSeconds` | The window for `RequestsPerClient` | `600` | See above |
+| `Modules:Forms:EmailVerification:CodesPerAddress` | `Modules__Forms__EmailVerification__CodesPerAddress` | Codes sent to one address per window, across a tenant's forms | `5` | See above |
+| `Modules:Forms:EmailVerification:CodesPerForm` | `Modules__Forms__EmailVerification__CodesPerForm` | Codes one form sends per window | `100` | See above |
+| `Modules:Forms:EmailVerification:WindowMinutes` | `Modules__Forms__EmailVerification__WindowMinutes` | The window for `CodesPerAddress` and `CodesPerForm` | `60` | See above |
+| `Modules:Forms:EmailVerification:SendTimeoutSeconds` | `Modules__Forms__EmailVerification__SendTimeoutSeconds` | How long a code request waits for the mail provider | `10` | See above |
 | `Modules:Forms:Turnstile:Enabled` | `Modules__Forms__Turnstile__Enabled` | Require a Cloudflare Turnstile token on submit | `false` | No, but enabled with no secret refuses every submission and logs an error |
 | `Modules:Forms:Turnstile:SecretKey` **secret** | `Modules__Forms__Turnstile__SecretKey` | The Turnstile secret | unset | No |
 | `Modules:Forms:Turnstile:VerifyUrl` | `Modules__Forms__Turnstile__VerifyUrl` | Turnstile's verify endpoint | `https://challenges.cloudflare.com/turnstile/v0/siteverify` | No |
@@ -439,7 +516,10 @@ memory check is tagged `live`; the database, disk, memory and startup-seeding ch
 
 The quickstart compose file sets `Umami__Enabled` and the rest of the Umami keys in their legacy root
 form. Those still work and log a deprecation warning naming both sections, because
-`UmamiAnalyticsModule` declares `Umami` as its legacy section.
+`UmamiAnalyticsModule` declares `Umami` as its legacy section. The root `Umami` section is
+deprecated: the warning says it stops being read in a future major version, so a new deployment
+should use `Modules__Analytics.Umami__*`. The same holds for the AI module's root `Ai` section and the
+S3 module's `Files:S3` section, the only other legacy sections a module declares.
 
 It also sets `Resend__ApiKey`, and that is not a legacy form. `ResendEmailModule` declares no legacy
 section, so there is no `Modules:Email.Resend` equivalent to move to, and nothing warns about it. The
@@ -454,7 +534,8 @@ Never commit these, and never log them:
 `DATABASE_URL`, `Resend__ApiKey`, `Resend__WebhookSecret`, `Modules__Email.Smtp__Password`,
 `Modules__Files.S3__AccessKey`, `Modules__Files.S3__SecretKey`,
 `Modules__Analytics.Umami__Password`, `Modules__Forms__Turnstile__SecretKey`,
-`RateLimiting__Renderer__Key`, and every `*__ClientSecret` or `*__AppSecret`.
+`RateLimiting__Renderer__Key`, `Tracing__Otlp__Headers`, and every `*__ClientSecret` or
+`*__AppSecret`, which includes `Oidc__Providers__{name}__ClientSecret`.
 
 CI runs Gitleaks. A hit is treated as a real incident, because rotating is the only fix once a secret
 is pushed.
@@ -470,7 +551,7 @@ true minimum, and the template with all seven is
 ```
 DOMAIN_API=api.example.com
 ACME_EMAIL=you@example.com
-BARAKO_TAG=4.4.1
+BARAKO_TAG=4.6.0
 DB_PASSWORD=<generated>
 JWT_KEY=<32+ random characters>
 FRONTEND_ORIGINS=https://console.example.com,https://www.example.com
@@ -522,13 +603,15 @@ Method, so you know the shape of the gap:
 What this will miss:
 
 - A key built at runtime from a string that grep cannot see whole. The ones of this shape that were
-  found are listed (`Lifecycle:AllowSelfTransition:{name}`, `Feeds:Paths:{type}` and
-  `Feeds:Titles:{type}`), but another could exist.
+  found are listed (`Lifecycle:AllowSelfTransition:{name}`, `Feeds:Paths:{type}`,
+  `Feeds:Titles:{type}`, `Oidc:Providers:{name}`, `RateLimiting:Policies:{name}` and
+  `Modules:Forms:PerForm:{slug}`), but another could exist.
 - Settings that are not configuration at all: `SystemSetting` documents edited through the admin, and
   anything stored in the database. `Kubernetes__Enabled` is the one place those two worlds meet in
   the core.
 - Settings belonging to modules this page covers only where they read configuration. Accounting,
-  Diagnostics, FeatureFlags, Portability, Pwa and Templates read no configuration keys of their own.
+  Diagnostics, FeatureFlags, Pwa and Templates read no configuration keys of their own. Portability
+  reads one, `Portability:MaxImportRecords`, listed under Content above.
 - Standard ASP.NET Core and Serilog keys that barakoCMS does not read itself. `ASPNETCORE_ENVIRONMENT`
   is included because so much of the behaviour above hangs off it, and the Serilog level keys because
   they ship in `appsettings.json`, but the full set of framework keys is out of scope.

@@ -36,8 +36,9 @@ Every setting is in [Configuration](Configuration).
 The admin console is [barakoBrew](https://github.com/BaryoDev/barakoBrew), its own repository on its
 own release cadence. It runs this same API image and puts `ghcr.io/baryodev/barako-brew` (also
 pushed as `barako-admin`) in front of it. Start there if you want screens instead of Swagger.
-barakoBrew 1.5.0 accepts API contract versions 1 to 4 and barakoCMS 4.4.1 answers 4, so the two
-pair; barakoBrew's CI runs against API 4.1.0.
+barakoBrew 1.7.0 accepts API contract versions 1 to 6 and barakoCMS 4.6.0 answers 6, so the two
+pair. barakoBrew's pull request CI runs against API 4.4.1 and its nightly against `master`. Its
+README has the full table of which console works with which API.
 
 ## Pages
 
@@ -46,6 +47,9 @@ pair; barakoBrew's CI runs against API 4.1.0.
   breaking change to them.
 - [Docs](Docs) - the feature and operations docs that are published here, generated from
   [`docs/`](https://github.com/BaryoDev/barakoCMS/tree/master/docs) in the repository.
+- [Upgrading to 4.6.0](https://github.com/BaryoDev/barakoCMS/releases/tag/v4.6.0) - the release
+  notes open with the steps: deploy barakoBrew 1.7.0 and barakoPress 0.11.0 first, stop the API,
+  run `db-migrate` then `db-assert`, start 4.6.0. [migrations](migrations) explains the ledger.
 - [barakoCMS 4.0](barakoCMS-4.0) - what changed in 4.0, the integration builder, capability-based
   authorization, the split of the console into barakoBrew, known issues, and moving from 3.x.
 
