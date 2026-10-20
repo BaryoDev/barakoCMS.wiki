@@ -8,19 +8,25 @@ query parameter:
 
 - its content type has `isPubliclyDeliverable: true`,
 - the entry's status is `Published`, and
-- the entry's document sensitivity is `Public`.
+- the entry's document sensitivity is `Public`, or `Members` and the caller holds a viewer token
+  (see [Members and viewer tokens](#members-and-viewer-tokens)).
 
-Any field the content type marks as something other than `Public` is stripped from the payload.
+Any field the content type marks as something other than `Public` is stripped from the payload. A
+`Members` field is kept for a viewer token.
 
 A type that has not opted in and a type that does not exist both return 404. That is deliberate:
 answering differently would confirm which types exist.
 
-Responses carry `Cache-Control: public, max-age=60` and `Vary: X-Tenant`, because the tenant can be
+Responses carry `Cache-Control: public, max-age=60` and `Vary: X-Tenant, X-Viewer-Token`. The tenant can be
 resolved from the `X-Tenant` header (see `docs/multi-tenancy.md`) and the payload is built entirely
-from that tenant's content. The one exception is a slug read served under a valid `?preview=` token,
+from that tenant's content. The viewer header is listed so a cache never hands an anonymous copy to a
+caller who sent a token (see [Members and viewer tokens](#members-and-viewer-tokens)). The one exception is a slug read served under a valid `?preview=` token,
 which is `no-store` because it can return an unpublished entry. `Vary` tells a conforming cache to
 key on the header, but it is not a CDN setting on its own: see the caching section of
 `docs/deploy-in-production.md` for what the CDN itself has to be configured to do.
+
+Each read also says its cache class, carries a weak ETag and the tags it was built from, and answers
+304 when the caller already holds it. See [Cache classes, validators and tags](#cache-classes-validators-and-tags).
 
 **Preview tokens are minted through the API, not the admin.** `POST /api/preview` returns a token
 for one entry in the resolved tenant. It is authenticated, and the caller also needs `read`
@@ -47,12 +53,27 @@ listed, audited and revocable, and its key is posted in a body rather than put i
 | GET | `/api/public/sitemap.xml` | sitemap |
 | GET | `/api/public/types/{type}/description` | the type's route template and its Public fields' roles |
 | GET | `/api/public/events` | a server-sent event stream of changes (off by default, see below) |
+| POST | `/api/public/{type}/lookup` | one entry's named fields, by a reference plus an identifier (see [public-lookup.md](public-lookup)) |
 
 The feed takes an item's title, description and date from the fields the type gives the `title`,
 `summary` and `date` roles, and the feed and the sitemap build each link from the type's
 `routeTemplate`. A type that declares neither is read by field name and linked at
 `Feeds:Paths:{type}` or `/{type}/{slug}`, as before. See
 [field-hints-and-roles.md](field-hints-and-roles).
+
+Each link starts at the tenant's own site: the `Url` of its published `site` entry
+([site-settings.md](site-settings)). A tenant that sets none, or sets one that is not an absolute
+http or https URL without a query, links at `Feeds:SiteUrl` and then `App:BaseUrl`, which is what
+every tenant got before, so a deployment that only sets `Feeds:SiteUrl` serves the same feed it
+did. The `{{links.public}}` template placeholder builds the same address.
+
+A site entry's `Url` takes precedence over `Feeds:SiteUrl`. A deployment that set both, with the
+site entry pointing somewhere else (a staging host, say), now links its feed and sitemap at the site
+entry's address. Check that the two agree before upgrading. The feed and the sitemap carry the
+`site` type's cache tag, so a purge for a change to the site entry reaches them.
+
+A read by slug of a type that declares a `structuredDataType` also carries `structuredData`, the
+entry as schema.org JSON-LD built from its field roles. See [structured-data.md](structured-data).
 
 A [file field](file-fields) is answered as the public file it names: its `id`, `url`,
 `fileName`, `contentType`, `size`, `alt` and `caption`. A field naming any other file, or a file
@@ -99,6 +120,32 @@ error. Every paginated endpoint in barakoCMS returns the same envelope:
 ```
 
 `totalItems` counts everything matching the query, filters included, not just the current page.
+The count and the page come back from one query, so a list costs one round trip to Postgres. A page
+past the last one has no row to carry the count, and only that request counts separately.
+
+### Only what changed
+
+`changedSince` takes an ISO 8601 instant and keeps the entries whose `updatedAt` is after it, for a
+build that fetches what changed since its last run:
+
+```
+GET /api/public/post?changedSince=2026-10-01T00:00:00Z&pageSize=100
+```
+
+It combines with filters, sorting and paging, and `totalItems` counts what it kept. It answers
+additions and edits only. An entry that was unpublished, archived, made non-Public or deleted is
+not in a published list, so `changedSince` cannot report it. A build learns of a removal from a
+`Webhook` workflow action on the `Unpublished` and `Deleted` triggers ([webhooks.md](webhooks)),
+from `content.unpublished` on the event stream below while it is connected, or from a periodic full
+fetch whose ids it compares with what it holds. `GET /api/changes` carries no content topic, so it
+is not a way to learn of one.
+
+A change to the type rather than to an entry does not move `updatedAt`. When a field goes from
+Public to Sensitive, every entry's delivered data loses that field and none of them comes back from
+`changedSince`. After a change to a type's fields, their sensitivity or its route template, fetch
+the type in full.
+
+A value that is not a date is a 400. Leaving it out lists everything, as before.
 
 An entry looks like this:
 
@@ -208,6 +255,30 @@ asking:
   blanked value is.
 - A filter without `contentType`, or on a type with no stored definition, returns 400.
 - `sort` is not read on this route. Order is `sortOrder` over the creation time, as before.
+
+### Counting entries by status
+
+`GET /api/contents/counts` answers how many entries the caller may read, by status, so an overview
+card does not have to page the whole collection:
+
+```text
+GET /api/contents/counts?contentType=article
+```
+
+```json
+{ "total": 154, "draft": 27, "published": 121, "archived": 3, "scheduled": 3, "uncountedTypes": [] }
+```
+
+- Without `contentType` it counts every type with a stored definition that the caller may read;
+  with one, only that type.
+- Each status is its own number and `total` is all four together. `scheduled` is the `Scheduled`
+  status, entries waiting for their publish time.
+- Each type is counted under the same read rules the entries list pages with, so the numbers agree
+  with what `GET /api/contents` would list. A type whose rules for the caller depend on the entry in
+  a way that cannot be turned into a query (a condition on `$status`, or on a value that is not a
+  string) is named in `uncountedTypes` and left out of the numbers, rather than loaded row by row.
+  Only a type the caller has some read rule for is named.
+- It needs a signed-in caller, or an API key with `content:read`.
 
 ## Sorting
 
@@ -391,6 +462,45 @@ blueprints use `markdown` for every body field: the ordinary way to render markd
 and the only way to render richtext is not. The feed and the sitemap are the exceptions, and only
 because they build a document rather than hand you a field, so they escape what they put in it.
 
+## Members and viewer tokens
+
+`Members` is a sensitivity level between `Public` and staff, on an entry and on a field. It is
+appended after `Hidden`, so no stored value changes number, and nothing is `Members` until someone
+sets it. Existing entries and fields stay `Public`, and a request without a viewer token is answered
+exactly as before.
+
+A site with its own sign-in mints a token for one of its members with
+`POST /api/viewer-tokens` (`{ "subject": "member-9", "lifetimeMinutes": 60 }`), which needs the
+`manage_public_delivery` capability. Lifetime defaults to 60 minutes, at most 480. Each mint is written to the audit trail as
+`viewer.token.minted` (subject, tenant, expiry and the actor, never the token). If `JWT:Key` is not
+set the route answers 503. The token goes in
+the `X-Viewer-Token` header of `GET /api/public/{type}` and `GET /api/public/{type}/{slug}`.
+
+- An anonymous call never sees a `Members` entry (404 on a slug, absent from a page) or field. The
+  feed, the sitemap, search, the lookup route, the event stream, the type description and the
+  OpenAPI document are anonymous only: they never serve `Members`, with or without the header.
+- A viewer sees `Public` and `Members` entries, and `Public` and `Members` fields. `Sensitive` and
+  `Hidden` stay staff-only. Staff read a `Members` value in the authoring API as they read a `Public` one.
+- The token is bound to the tenant that minted it. A token for tenant A is a 401 on tenant B.
+- A token that is expired, malformed or for another tenant is a 401, not an anonymous read, so an
+  expired session shows as one instead of as a missing page.
+- A token cannot be revoked. The short lifetime is the control, so mint for as little time as the
+  session needs. Rotating `JWT:Key` signs out every viewer at once, and every staff session with them.
+- The token is signed under its own `:viewer` audience. The bearer scheme rejects it, so it opens no
+  authoring route and cannot mint another token.
+- A response served with a token is `Cache-Control: private, no-store`, `Vary: Authorization,
+  X-Tenant, X-Viewer-Token`, with no cache tags, ETag or Last-Modified. It is never the same
+  response an anonymous caller is given, and no shared cache keeps it.
+- A reference or file field on a `Members` entry resolves only to targets anonymous delivery serves.
+  `filter`, `sort` and `include` work on `Public` fields only, for a viewer as for anyone.
+- A row condition (own record) is not evaluated for a viewer yet: `Members` means every verified
+  viewer of the tenant.
+
+**On a private site.** Private mode (see [site-settings.md](site-settings)) gates every
+`/api/public/*` route before the handler runs, for a visitor with a site-wide share key or a
+signed-in user who may read the `site` type. A viewer token is not a way in: on a private tenant a
+member needs the site pass and the token, and the response is `private, no-store` either way.
+
 ## Change events
 
 `GET /api/public/events` is a [server-sent event](https://html.spec.whatwg.org/multipage/server-sent-events.html)
@@ -545,7 +655,10 @@ when `Error` is set, so a refused filter cannot run as no filter. `sort` is not 
 ### The cache headers a module route owes its callers
 
 The two lines above are the contract the core public routes set, and a module route has to set them
-itself: `SetCache` is internal to the delivery slice. The `Cache-Control` window is short on purpose,
+itself: `SetCache` is internal to the delivery slice. The class and tags come from
+`barakoCMS.Infrastructure.Caching.DeliveryCache`: call `DeliveryCache.Shared(HttpContext,
+DeliveryCacheClass.Short, scopes)` beside the two lines, and add
+`Options(x => x.WithMetadata(DeliveryCache.Validators))` in `Configure` for the ETag and the 304. The `Cache-Control` window is short on purpose,
 long enough for a CDN to absorb a burst and short enough that a publish shows up quickly.
 
 `Vary: X-Tenant` is not optional in a multi-tenant deployment. `TenantResolutionMiddleware` reads
@@ -553,6 +666,73 @@ that header before it reads `Host`, and the response is built entirely from the 
 shared cache keyed on the URL alone in front of a header-routed deployment will serve one tenant's
 public response to another. See `docs/multi-tenancy.md` for how the front end sets the header, and
 `docs/deploy-in-production.md` for the caches that honour `Vary` only when configured to.
+
+## Cache classes, validators and tags
+
+`Cache-Control` keeps the value each route always sent, so a deployment that sets nothing caches
+exactly as long as before. Beside it every delivery read says, in `X-Barako-Cache-Class`, how long
+the read may be kept, which a renderer can tell apart from the CDN hint:
+
+| Class      | Means                                   | Sent by |
+|------------|-----------------------------------------|---------|
+| `short`    | minutes                                 | `/api/public/{type}`, `{type}/{slug}`, `{type}/search`, `{type}/semantic`, `{type}/feed.xml`, `sitemap.xml`, `types/{type}/description` (all `public, max-age=60`), `files/{id}/meta` (`public, max-age=300`), `redirects/resolve` (no Cache-Control, held 5 minutes in the server's output cache) |
+| `long`     | hours or days                           | `files/{id}` (`public, max-age=86400`) |
+| `no-store` | never kept                              | a slug read under a valid `?preview=` token, JWT or share link key |
+| `swr`      | may be served stale while it is fetched | nothing by default |
+
+### ETag and Last-Modified
+
+A `short` or `long` read carries a weak ETag, `W/"..."`, a hash of the tenant and the exact body
+sent. It is weak because a proxy that compresses the body changes its bytes but not its meaning
+(nginx turns a strong tag weak when it gzips anyway), and no delivery route serves byte ranges,
+the one case that needs a strong tag. Because the body is hashed after it is built, anything that
+changes what a caller is sent changes the tag: an edit, a resolved reference, a field made
+non-Public. Two tenants with the same body get different tags.
+
+A file's tag is a hash of the stored record and how it is served, since its bytes never change,
+and is answered before the bytes are read.
+
+`Last-Modified` is sent only where one timestamp covers everything in the body: a type description
+(the type's `UpdatedAt`) and a file (its upload time). Lists, search, the feed and the sitemap have
+none, because an entry leaving them moves no timestamp. A slug read has none either: a referenced
+entry or a file can change what it sends without moving the entry's `UpdatedAt`.
+
+`If-None-Match` matching the ETag (weak comparison, `*` matches anything) answers `304 Not Modified`
+with no body. `If-Modified-Since` is used only when `If-None-Match` is absent, as RFC 9110 says,
+and only on a read that sent `Last-Modified`; anywhere else it is ignored and the read answers in
+full.
+
+### Tags
+
+`Surrogate-Key` (Fastly) and `Cache-Tag` (Cloudflare) carry the same space-separated value. Every
+tag starts with the tenant, so a purge by tag cannot cross tenants:
+
+| Tag                          | On |
+|------------------------------|----|
+| `t:<tenant>`                 | every tagged read |
+| `t:<tenant>:type:<type>`     | reads of that type, and of any type it refers to or includes; the sitemap for each type it lists, best effort |
+| `t:<tenant>:entry:<id>`      | every entry in the response, included references too |
+| `t:<tenant>:file:<id>`       | a public file and its metadata (a resized copy is tagged by its original) |
+| `t:<tenant>:sitemap`         | the sitemap |
+| `t:<tenant>:redirects`       | a redirect lookup |
+
+Only values the response already shows go in a tag: a type name, a published entry's id, a public
+file's id. Anything outside letters, digits and `-_.~` is percent-encoded, so a type name cannot
+pose as another tag. A `no-store` read carries no tag and no ETag.
+
+A response carries at most 32 tags and 1024 bytes per header, which keeps both headers inside the 4
+KB header buffer of a default nginx proxy. Past either bound the remaining tags are dropped in
+order, and `X-Barako-Cache-Tags-Dropped` says how many. The order is the tenant, the type read,
+each type it refers to or includes, then the entries, so entry tags are what falls off. That gives
+the purge rule: when an entry of type X is published, purge `t:<tenant>:entry:<id>` and
+`t:<tenant>:type:X`. The type tag reaches every list and search of X, and every read of another
+type that refers to or includes X, whether or not its entry tags survived.
+
+The sitemap is the exception, because a tenant can have more types than the bound holds. Purge
+`t:<tenant>:sitemap` on every publish; its type tags are best effort and fall off past about thirty
+types. It carries no entry tags, since it holds up to 50,000 entries.
+
+These headers are exposed to browsers through CORS. Nothing purges a CDN yet; that is #561.
 
 ## Stability and deprecation
 

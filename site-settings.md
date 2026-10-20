@@ -26,10 +26,18 @@ theme change live.
 
 ## Fields
 
-Plain fields hold identity. JSON fields hold the parts a renderer reads as structures. The API checks
-that a JSON field holds valid JSON and nothing more; the barakoBrew Site and Theme screens check the
-shapes below, and barakoPress falls back to its defaults for anything missing or unreadable, so a
-half-filled theme renders rather than breaks.
+Plain fields hold identity. JSON fields hold the parts a renderer reads as structures. From 5.0.0
+the blueprint declares a JSON Schema for each JSON field but `Presets`, and the API refuses a write
+that does not match it with a 400 naming the path that failed, such as `HeaderLinks[0]` (see
+[json-field-schemas.md](json-field-schemas)). The schemas check shapes: which keys are objects,
+lists or text, which keys a link needs, and that an `href` is a site path or an http or https URL.
+They leave names open, so a renderer key the API does not know is still accepted. barakoPress
+still falls back to its defaults for anything missing or unreadable, so a half-filled theme
+renders rather than breaks.
+
+A field the type does not declare is refused too, on this type as on every other. A site type
+applied before 5.0.0 gets the schemas and the `Mode` choice from
+`migrations/5.0.0/site-field-schemas.sql`, which `db-migrate` runs.
 
 | Field | Type | What |
 | :--- | :--- | :--- |
@@ -61,7 +69,7 @@ half-filled theme renders rather than breaks.
 | `ContactUrl` | url | A link to get in touch, such as a contact page |
 | `SocialHandle` | string | One social handle, such as `@acme`. `SocialLinks` holds several |
 | `Copyright` | string | The footer's copyright line |
-| `Mode` | string | `Live` or `Holding`. Unset means `Live`. See [Holding a site back](#holding-a-site-back) |
+| `Mode` | choice | `Live`, `Holding` or `Private`. Unset means `Live`. See [Holding a site back](#holding-a-site-back) and [Private mode](#private-mode) |
 | `HoldingPath` | string | The site path of the page shown while holding, such as `/holding` |
 | `HeaderPath`, `FooterPath` | string | The site path of a page drawn as the header or footer region in place of the built-in one |
 | `HeaderTone`, `FooterTone` | choice | The tone behind that region: `page`, `surface`, `accent`, `inverse`, `gradient` or `wash` |
@@ -291,13 +299,50 @@ the site. It covers a launch, maintenance and a seasonal break. The holding page
 from the Pages module, and `HoldingPath` is a path string rather than a reference because a
 blueprint may only reference types it declares. Going live again is a publish, not a deploy.
 
-`Mode` is a string field, not a choice field, documented as `Live` or `Holding`. Any other value
-should be read as `Live`.
+`Mode` is a choice field from 5.0.0, so the API refuses any value but `Live` or `Holding`. Before
+it was a string field, and a site type whose entry holds another value keeps it a string through
+the upgrade (the migration names the tenant); a frontend should still read any other value as
+`Live`.
 
 **Mode and HoldingPath are presentation, not access control.** Frontends honour them; the API
 hides nothing. While holding, published, publicly deliverable content is still served from
 `/api/public/...` to anyone who asks. To keep content hidden before launch, leave it unpublished and
 schedule the publish ([scheduling.md](scheduling)).
+
+### Private mode
+
+`Mode` set to `Private` is access control, unlike `Holding`. While it is set, every `/api/public/*`
+route of that tenant (content, search, the sitemap, feeds, files, forms, pages) answers 404 to a
+caller who holds neither of these:
+
+- a link to the whole site, sent in the `X-Share-Key` header on each delivery request. The
+  frontend redeems the key once, keeps it for its visitor's session, and sends it along. A link to
+  one entry or page does not count, and neither does a revoked, expired or wrong key.
+- a sign-in to this tenant whose user may read the `site` type. Which roles that is follows the
+  roles' permissions on `site`, so no new setting is involved. SuperAdmin always may.
+
+The two share link routes (`POST .../share-links/redeem` and `POST .../share-links/open`) stay
+reachable, since they are how a visitor gets in. Nothing else under that path does: a `GET` there is
+a delivery read like any other. `GET /api/tenants/{handle}/public`, which reads the site entry of the
+tenant it names, applies the same rule. One check sits in front of delivery, ahead of the output
+cache, so a new public route is covered without touching it. A refusal carries
+`Cache-Control: no-store`, and a served response `private, no-store`, so a shared cache keeps none of
+it. Every delivery request of a tenant costs one bounded query. Another tenant is
+unaffected, and a tenant with no `Mode` is `Live`.
+
+Only a published `site` entry counts, since that is the one delivery reads. If more than one is
+published and any says `Private`, the tenant is private. `Private` is matched without regard to case.
+`GET /api/tenants/{handle}/public` lets a signed-in viewer through only when `X-Tenant` names the same
+tenant as the handle, since a token is good for one tenant; any other caller needs a site link. With
+open self-registration and a default role that can read `site`, every registrant is a viewer, so
+Private then keeps out only people who have not signed up. An open event stream (`/api/public/events`)
+asks again about every 30 seconds (`Delivery:Events:GateRecheckSeconds`) and ends when the tenant has
+turned Private or the caller's link has been revoked or has expired.
+A preview link from `POST /api/preview` is refused like any other delivery request until the caller
+also holds a link to the whole site or is a viewer.
+
+A `site` type created from the blueprint from this release has `Private` as an option. One created
+earlier gets it with `set-field-options` on `Mode`.
 
 ### Share links
 
@@ -344,7 +389,8 @@ a margin.
 **Redeeming.** The frontend posts `{ "key": "..." }` with the tenant resolved the same way as
 `GET /api/public/site`. A live link answers 200 with its `expiresAt` and records `lastUsedAt`. A
 wrong key, an expired or revoked link, another tenant's key and the key of a link to one entry or
-page (below) all answer the same 404. Both answers carry `Cache-Control: no-store`. Redeeming is
+page (below) all answer the same 404. A 200 is audited as `site.share_link.redeemed`, with no
+actor and the caller's address. Both answers carry `Cache-Control: no-store`. Redeeming is
 rate limited per tenant and visitor (`RateLimiting:SiteShare`, 10 a minute by default). The key is
 never logged.
 
@@ -401,7 +447,8 @@ What an entry or page link opens is that one entry and nothing else:
 A wrong key, an expired or revoked link, another tenant's key, a preview token (below) and a link
 that opens nothing all answer the same 404 with the same body. Every answer from redeem and open carries
 `Cache-Control: no-store`, a 429 included, so no shared cache holds an entry a link opened. Open
-shares redeem's rate limit. `lastUsedAt` is recorded on a 200 only.
+shares redeem's rate limit. `lastUsedAt` and a `site.share_link.redeemed` row are recorded on a 200
+only.
 
 **Managing.** Listing and revoking go through the entry, and need update on it. A link to the site
 is not listed or revoked there, and an entry's link is not listed or revoked under
@@ -438,7 +485,8 @@ Because `read` is all it takes and the route used to store nothing, a token leav
 
 - It is not in `GET /api/contents/{id}/share-links` and cannot be revoked there. It is gone in 30
   minutes.
-- Minting writes no audit row.
+- Minting writes no audit row, and neither does a read through `?preview=`. Opening and redeeming
+  a link do, and a preview token cannot be opened or redeemed.
 - Its stored label is fixed, so the row holds nothing of the entry but its id.
 - An entry keeps at most 20 live tokens. A mint past that deletes the entry's oldest to make room,
   so the oldest of 21 previews stops working early. Each mint also deletes the tenant's expired

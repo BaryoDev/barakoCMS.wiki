@@ -129,13 +129,27 @@ durable queue comes back later rather than adding to the load on a provider that
 are kept for at most 1,000 tenant and host pairs; past that the least recently used tenth is
 dropped, and a dropped pair starts again with a closed breaker.
 
-Email is not retried inside the attempt and has no breaker. The SMTP and Resend modules report
-every failure the same way, with the cause left out because it can carry the relay password, so a
-send that never left cannot be told from one the relay may have taken, and there is no idempotency
-key to make a second send safe. A failed send is left to the durable queue, as before.
-`EmailSendTimeoutSeconds` is off by default, so a large attachment over a slow relay still sends.
-When it is set and fires, the attempt is recorded as unknown and not retried, because the message
-may already have gone.
+Email is retried inside the attempt only when the provider throws `EmailNotSentException`, which
+it does only when the message cannot have left. There is no idempotency key to make a second send
+safe, so every other failure is sent once and left to the durable queue, and email has no breaker.
+`Retries` sets how many more tries a send that was not taken gets, cut to fit the lease: each
+provider says how long a not-sent try can take (`MaxNotSentDuration`), and every try running that
+long, plus the waits between them, must stay within 80% of the shorter of the runner's 5 minute
+lease and `Jobs:LeaseSeconds`. SMTP's bound is three `TimeoutSeconds` (90 s by default), and
+Resend's is its client timeout (100 s), so with the defaults each gets one more try. A provider that
+gives no bound is sent once. With `EmailSendTimeoutSeconds` set, that limit covers every try and all
+of `Retries` is used.
+
+| Provider | Not sent, so tried again | Everything else, sent once |
+| --- | --- | --- |
+| SMTP | Any failure to connect or log in: DNS, a refused connection, the TLS handshake, no STARTTLS, a refused login. A 4xx or 5xx answer to MAIL FROM or RCPT TO. | A refused DATA (MailKit reports it the same way as a refusal after the whole message), a dropped connection or a timeout during the send |
+| Resend | A name not resolved, a connection not opened, a failed TLS handshake. A 429 or 503. | Any other status, a connection lost after the request went, a timeout |
+
+The SMTP failure still leaves the relay's own exception out, because it can carry the relay
+password. `EmailSendTimeoutSeconds` is off by default, so a large attachment over a slow relay still
+sends. When it is set it covers every try and the waits between them. When it fires during a send,
+the attempt is recorded as unknown and not retried, because the message may already have gone; when
+it fires between tries, after a send that was not taken, the attempt fails as retryable.
 
 | Setting | Default | |
 | --- | --- | --- |
@@ -209,7 +223,8 @@ children of a `Conditional` have no policy of their own: the `Conditional` succe
 action, and its own `onFailure` decides what follows. A workflow that puts `onFailure` on a child
 is refused when it is saved.
 
-The engine a host can call in line through `IWorkflowEngine` follows the policy too. It retries
+The engine a host can call in line through `IWorkflowEngine` follows the policy too. That
+interface is obsolete in 5.0 and is removed in 6.0: nothing in the host calls it. It retries
 nothing, so any failure of a `Halt` action ends the workflow there, and the actions after it are
 written to the execution log as not run.
 
@@ -219,6 +234,114 @@ run retried through such a node can end `Succeeded` with actions that never ran.
 during a rolling upgrade and after a rollback alike. Finish the rollout before saving a workflow
 that uses `Halt`, and before rolling back past this version, change those workflows back or wait
 for their runs to finish.
+
+## Passing a value from one action to the next
+
+An action can return outputs, and a later action of the same run can read them. A custom action
+returns them from `RunAsync(WorkflowContext, ct)` with `WorkflowActionResult.Success(outputs)`; none
+of the built-in actions returns any yet.
+
+The workflow says which outputs are kept, per action, in `capture`:
+
+```json
+{
+  "actions": [
+    { "type": "Lookup", "capture": ["total", "reference"] },
+    { "type": "Email", "parameters": { "To": "{{data.Email}}", "Subject": "Order {{actions.0.reference}}", "Body": "Total {{actions.0.total}}" } }
+  ]
+}
+```
+
+`{{actions.N.name}}` reads the output `name` of the action at position N, counting from zero. Only
+outputs named in that action's `capture` are kept on the run, and only those can be read. Everything
+else the action returned is dropped before the run is written, so a credential or an address in a
+provider's response never reaches the database (D37). An action keeps at most 20 outputs, a name is
+letters, digits and underscores, and a value longer than 2000 characters is not kept: the attempt's
+`error` says which.
+
+A kept output is substituted after the action's own placeholders are resolved, encoded the way the
+parameter it lands in is encoded, and it is never read as a placeholder itself. Only a reference
+written in the workflow is read: an entry value that holds `{{actions.0.name}}` is sent as that text. It is read only as
+it is: a format such as `| upper` is not applied. It is not read inside a `Conditional`'s branches.
+
+When the output is not there, because the earlier action has not succeeded or does not capture that
+name, the reading action fails and is retried like any other failure, so an action set to `Continue`
+can wait for an earlier one still on its own retry. Saving a workflow warns about a reference to an
+action that does not run first or a name it does not capture.
+
+Kept outputs are served on each attempt as `outputs` in `GET /api/workflow-runs`, and are deleted
+with the run when its retention window ends.
+
+## Undoing what a run did
+
+An action can declare what undoes it, in `compensate`: one action, with its own type and
+parameters, checked on save the way an action is. A `Conditional` is not accepted there. Nothing is
+declared by default, because not everything can be undone: an SMS cannot be unsent. In this example
+both types are custom actions a module registers:
+
+```json
+{ "type": "PostInvoice", "capture": ["invoiceId"], "onFailure": "Halt",
+  "compensate": { "type": "VoidInvoice", "parameters": { "InvoiceId": "{{actions.0.invoiceId}}" } } }
+```
+
+A run is rolled back in two cases. When an action set to `Halt` fails for good, if any action of the
+workflow declares a compensation; a workflow that declares none halts exactly as before, and its
+halted action can still be retried. And when an operator abandons it with
+`POST /api/workflow-runs/{id}/abandon`, which needs `retry_workflow_actions` because the
+compensations go out to third parties. An action that ended `Unknown` starts nothing on its own: it
+may have arrived, so an operator decides between retrying it and abandoning the run.
+
+Rolling back cancels what has not started, then undoes each action that succeeded, one at a time and
+the last first, under the same retries, leases and backoff as an action. A compensation has its own
+idempotency key, the action's key with `-undo` on the end, is handed `CompensationOf` with the
+position of the action it undoes, and can read that action's captured outputs, which is how it names
+the thing to undo. It runs even when the entry has been deleted since.
+
+Each attempt in `GET /api/workflow-runs` carries `compensation` once the run is rolled back:
+`Succeeded`, `Failed`, `Unknown`, `Cancelled`, or `NotDeclared` for an action that succeeded and
+declares nothing that undoes it. The run carries `compensation`: `Compensating` while one is waiting
+or in flight, `Compensated` when every action that succeeded was undone, and `Incomplete` when any
+was not, so a run that is half applied says so. A run being rolled back reads `Running`, and its
+actions cannot be retried. Cancelling it stops the compensations that have not started, and leaves
+it `Incomplete`. Abandon is refused with 409 for a run nothing of which succeeded, for one that finished
+with every action succeeded, while an action is in flight, for a run already rolled back or cancelled, and for a workflow switched off or deleted.
+
+The obsolete `IWorkflowEngine` path does not compensate.
+
+## What runs a workflow
+
+A workflow can name its executor in `executor`. Left out, or null, it is the built-in runner, which is
+what every workflow has always used, and a workflow and its runs read exactly as before. Only the
+built-in runner exists in this release, so a save naming anything else is refused with 400. The field
+is there so a later executor can take only the workflows pointed at it and leave every other one
+alone: routing, not replacement.
+
+A run copies the executor when it is queued and shows it as `executor` in `GET /api/workflow-runs`,
+null for the built-in runner. The built-in runner claims only its own runs. Whatever another
+executor does, it keeps the run document current under the invariants the built-in runner keeps:
+attempts advance in `ordinal` order, only the holder of a lease writes an outcome, a timeout is
+`Unknown` and is not retried on its own, the idempotency key of an attempt is stable across retries,
+only captured outputs are written, compensations run last first, and a cancelled or switched off run
+starts nothing more.
+
+## Changing a workflow
+
+`PUT /api/workflows/{id}` (capability `manage_workflows`) replaces a workflow with the definition
+sent, in the same shape `POST /api/workflows` takes, and validates it the same way: an unknown action
+type, a missing required parameter or a trigger the content type does not declare is a 400 and
+nothing is saved. It is a full update, so a field left out takes the create's default (`enabled`
+left out switches the workflow on). The response carries `warnings` as a create does, and the change
+is written to the audit log as `workflow.updated`.
+
+Credentials are write-only, so a console never has them to send back. An action sent back
+unchanged, in the same position, of the same type and with every parameter as the API returned it,
+keeps its stored credentials (`Secret`, `ApiKey`, a password, a token), and an unchanged
+Conditional keeps its children's too. A credential stays with the destination it was given for, so
+an action that changed (a new URL, or another action moved into its place) and leaves a credential
+out is refused with a 400 naming it: send it again, or send it blank to clear it. A changed
+Conditional branch is taken as sent. An action's `compensate` is kept or refused on the same rule,
+against the compensation stored in the same position. Runs already queued keep the actions they were
+queued with.
 
 ## Stopping a workflow or a run
 
@@ -426,6 +549,22 @@ sum by (action) (rate(barakocms_workflow_attempts_total{outcome=~"failed|retried
 
 Do not alert on queued against finished. A run cancelled through the API is queued and never
 counted as finished, and so is a run of a workflow with no actions.
+
+## Every try of an action, and what changed since
+
+An action keeps a history of its tries. Each entry has the try number, when it started and finished, the outcome, the response status the remote call answered with, the error, whether it could be retried, and how long it took. The attempt itself still shows the latest try, so a client that ignores the history sees what it saw before.
+
+The history holds the newest 20 entries, oldest first. When a twenty-first arrives the oldest is dropped and `droppedAttempts` goes up by one. A manual retry adds to the same history and never clears it. A run stored before this existed shows one entry built from what it has, and reading it does not rewrite it.
+
+Errors are redacted before they are stored, on the attempt and in the history alike: bearer tokens, credential-shaped query parameters and the like are replaced, then the text is cut to 500 characters. The rules are in `CredentialRedaction` in the abstractions package, and the diagnostics module uses the same ones. Ids and addresses in error text are masked too, since an API key can look like a GUID; the run and action carry their ids in their own fields.
+
+Worst case for the document is every action holding 20 entries with 500-character errors. One such entry is about 680 bytes of JSON, so one action is about 14 KB, and a run of ten such actions is about 137 KB. Compensation (`CompensationState.Attempts`) keeps no history.
+
+`GET /api/workflow-runs` takes `changedSince` to read what changed. The first call passes a timestamp, and every response then carries a `cursor` to pass back. Runs come back oldest change first, ordered by `updatedAt` and then id, and paged with the usual `page` and `pageSize`. A page whose last run changed more than 5 seconds ago returns the cursor of that run. Any other page, with more behind it or not, returns a cursor 5 seconds behind now, so a run whose write committed late is still seen on the next poll. When a page lies wholly inside that margin and more follows, the cursor of its last run is returned instead, so a client always moves forward. That means a run can be returned twice, and a client should replace by id. The lag is 5 seconds, so a repeat is the worst case, never a skip, with one exception: a save held for more than 5 seconds on a lock can commit after the cursor has passed its stamp, and that run is missed until it is written again. This is accepted. Without `changedSince` the list is newest first as before and `cursor` is null.
+
+The list response also carries `statusCounts`, the number of runs in each status for the current `contentId` filter, whatever the `status` filter and page, except that it is null when `changedSince` is given, since a poll should not pay for a count of the table. It carries too `succeededRetainedFrom` and `failedRetainedFrom`, the times before which the retention sweep removes finished runs (null when the sweep is off or keeps them).
+
+`updatedAt` is set by the store on every write of a run and is indexed. A run written before it existed has none until it is next written.
 
 ## This is not an audit trail
 

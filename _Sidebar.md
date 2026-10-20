@@ -62,6 +62,23 @@
 
 **Other**
 
+- [API keys](api-key-service-principals)
+- [Array fields](array-fields)
+- [Blocks](blocks)
+- [Dry run](dry-run)
+- [Email templates](email-templates)
+- [Changing a field](field-changes)
 - [Inline image fields](inline-image-fields)
+- [Int fields](int-fields)
+- [JSON field schemas](json-field-schemas)
+- [Numbering](numbering)
+- [Parent fields](parent-fields)
+- [Performance baseline](performance-baseline)
+- [Public lookup](public-lookup)
+- [Realtime](realtime)
+- [Structured data](structured-data)
+- [Tenant settings (#896)](tenant-settings-896)
 - [Tracing and the correlation id](tracing)
+- [Upgrading from 4.x to 5.0](upgrading-to-5.0)
+- [User groups grant roles (#919)](user-groups-grant-roles-919)
 
