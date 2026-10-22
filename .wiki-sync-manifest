@@ -15,6 +15,7 @@ collection-syncs.md
 compliance-posture.md
 configuring-email.md
 connectors.md
+content-batch-write.md
 content-type-names.md
 delivering-a-client-project.md
 delivery-api.md
@@ -22,6 +23,7 @@ deploy-in-production.md
 deploy-on-a-managed-platform.md
 dry-run.md
 email-templates.md
+event-envelope.md
 event-sourced-content-types.md
 field-changes.md
 field-hints-and-roles.md
@@ -39,7 +41,9 @@ numbering.md
 parent-fields.md
 performance-baseline.md
 public-lookup.md
+realtime-content-topics.md
 realtime.md
+rules.md
 scanning-uploads.md
 scheduling.md
 seo-fields.md
