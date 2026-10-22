@@ -25,6 +25,7 @@
 - [Choice fields](choice-fields)
 - [Pushing entries to a collection](collection-push)
 - [Collections filled from outside](collection-syncs)
+- [Content type names](content-type-names)
 - [Public delivery API](delivery-api)
 - [Event-sourced content types](event-sourced-content-types)
 - [Field hints, sections and roles](field-hints-and-roles)
