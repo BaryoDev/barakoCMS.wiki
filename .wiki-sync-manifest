@@ -45,6 +45,7 @@ session-and-token-storage.md
 site-settings.md
 structured-data.md
 tenancy-at-the-database.md
+tenant-export-import.md
 tenant-settings-896.md
 token-fields.md
 tracing.md
