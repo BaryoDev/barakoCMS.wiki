@@ -1,6 +1,7 @@
 # Pages written by scripts/wiki-sync.sh. Deleting a line here orphans that page.
 Docs.md
 _Sidebar.md
+accounts.md
 api-key-service-principals.md
 approval-by-configuration.md
 array-fields.md

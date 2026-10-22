@@ -63,6 +63,7 @@
 
 **Other**
 
+- [Accounts](accounts)
 - [API keys](api-key-service-principals)
 - [Array fields](array-fields)
 - [Blocks](blocks)
