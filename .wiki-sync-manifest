@@ -9,6 +9,8 @@ background-jobs.md
 backup-and-restore.md
 blocks.md
 blueprints.md
+booking.md
+build-triggers.md
 choice-fields.md
 collection-push.md
 collection-syncs.md
@@ -33,6 +35,7 @@ image-variants.md
 inline-image-fields.md
 int-fields.md
 json-field-schemas.md
+magic-links.md
 migrations.md
 module-inventory.md
 money-fields.md
@@ -49,6 +52,7 @@ scheduling.md
 seo-fields.md
 session-and-token-storage.md
 site-settings.md
+spreadsheet-import.md
 structured-data.md
 tenancy-at-the-database.md
 tenant-export-import.md
