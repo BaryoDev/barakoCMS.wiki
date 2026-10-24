@@ -72,6 +72,7 @@
 - [Batch write](content-batch-write)
 - [Dry run](dry-run)
 - [Email templates](email-templates)
+- [Can this API sit inside your estate](estate-checklist)
 - [Event envelope](event-envelope)
 - [Changing a field](field-changes)
 - [Inline image fields](inline-image-fields)
