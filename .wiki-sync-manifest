@@ -2,6 +2,7 @@
 Docs.md
 _Sidebar.md
 accounts.md
+activity.md
 api-key-service-principals.md
 approval-by-configuration.md
 array-fields.md
@@ -42,6 +43,7 @@ module-inventory.md
 money-fields.md
 multi-tenancy.md
 numbering.md
+overview.md
 parent-fields.md
 performance-baseline.md
 public-lookup.md
@@ -52,6 +54,7 @@ scanning-uploads.md
 scheduling.md
 seo-fields.md
 session-and-token-storage.md
+sign-in-methods.md
 site-settings.md
 spreadsheet-import.md
 structured-data.md

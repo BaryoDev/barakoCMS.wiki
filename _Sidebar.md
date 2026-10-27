@@ -64,6 +64,7 @@
 **Other**
 
 - [Accounts](accounts)
+- [Activity feed](activity)
 - [API keys](api-key-service-principals)
 - [Array fields](array-fields)
 - [Blocks](blocks)
@@ -80,12 +81,14 @@
 - [JSON field schemas](json-field-schemas)
 - [Magic links](magic-links)
 - [Numbering](numbering)
+- [Overview](overview)
 - [Parent fields](parent-fields)
 - [Performance baseline](performance-baseline)
 - [Public lookup](public-lookup)
 - [Realtime topics on a content type](realtime-content-topics)
 - [Realtime](realtime)
 - [Rules](rules)
+- [Sign-in methods](sign-in-methods)
 - [Spreadsheet import](spreadsheet-import)
 - [Structured data](structured-data)
 - [Tenant export and import](tenant-export-import)
