@@ -68,7 +68,6 @@
 - [API keys](api-key-service-principals)
 - [Array fields](array-fields)
 - [Blocks](blocks)
-- [Booking](booking)
 - [Build triggers](build-triggers)
 - [Batch write](content-batch-write)
 - [Dry run](dry-run)

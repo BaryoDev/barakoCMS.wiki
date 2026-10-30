@@ -793,8 +793,7 @@ webhook deliveries (#95), the event stream (#96), image variants (#100) and form
 have all shipped since this list was written. See [seo-fields.md](seo-fields),
 [url-redirects.md](url-redirects), [blueprints.md](blueprints), [webhooks.md](webhooks),
 [delivery-api.md](delivery-api), [image-variants.md](image-variants) and the
-[BarakoCMS.Forms README](https://github.com/BaryoDev/barakoCMS/blob/master/BarakoCMS.Forms/README.md): a contact form is a content type marked as a
-form, and `POST /api/public/forms/{slug}` stores each submission as a draft entry of it.
+[BarakoCMS.Files README](https://github.com/BaryoDev/barakoCMS/blob/master/BarakoCMS.Files/README.md).
 
 - **No starter frontend templates** (#188). `examples/blog-starter` is a worked example, not a
   template you clone.
