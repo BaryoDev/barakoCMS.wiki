@@ -88,6 +88,7 @@
 - [Realtime](realtime)
 - [Rules](rules)
 - [Sign-in methods](sign-in-methods)
+- [Social sign-in](social-sign-in)
 - [Spreadsheet import](spreadsheet-import)
 - [Structured data](structured-data)
 - [Tenant export and import](tenant-export-import)
