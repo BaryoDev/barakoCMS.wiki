@@ -69,6 +69,7 @@
 - [Array fields](array-fields)
 - [Blocks](blocks)
 - [Build triggers](build-triggers)
+- [CDN purge client](cdn-purge)
 - [Batch write](content-batch-write)
 - [Dry run](dry-run)
 - [Email templates](email-templates)
