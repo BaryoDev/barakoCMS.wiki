@@ -70,6 +70,7 @@
 - [Blocks](blocks)
 - [Build triggers](build-triggers)
 - [CDN purge](cdn-purge)
+- [Configuration reference](configuration)
 - [Batch write](content-batch-write)
 - [Dry run](dry-run)
 - [Email templates](email-templates)
