@@ -65,11 +65,13 @@ tenant-export-import.md
 tenant-settings-896.md
 token-fields.md
 tracing.md
+troubleshooting.md
 uniqueness-rules.md
 upgrading-to-4.0.md
 upgrading-to-5.0.md
 url-redirects.md
 user-groups-grant-roles-919.md
+versioning.md
 webhooks.md
 workflow-runs.md
 your-first-module.md

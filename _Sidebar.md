@@ -96,6 +96,8 @@
 - [Tenant export and import](tenant-export-import)
 - [Tenant settings (#896)](tenant-settings-896)
 - [Tracing and the correlation id](tracing)
+- [Troubleshooting a start that fails](troubleshooting)
 - [Upgrading from 4.x to 5.0](upgrading-to-5.0)
 - [User groups grant roles (#919)](user-groups-grant-roles-919)
+- [Versioning](versioning)
 
