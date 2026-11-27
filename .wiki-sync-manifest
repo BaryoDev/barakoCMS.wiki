@@ -16,6 +16,7 @@ choice-fields.md
 collection-push.md
 collection-syncs.md
 compliance-posture.md
+computed-fields.md
 configuration.md
 configuring-email.md
 connectors.md
@@ -30,6 +31,7 @@ email-templates.md
 estate-checklist.md
 event-envelope.md
 event-sourced-content-types.md
+expressions.md
 field-changes.md
 field-hints-and-roles.md
 file-fields.md
