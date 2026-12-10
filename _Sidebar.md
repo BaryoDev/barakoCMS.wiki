@@ -93,6 +93,7 @@
 - [Realtime](realtime)
 - [Rules](rules)
 - [Stored screens](screens)
+- [Service conformance pack](service-conformance)
 - [A service, a workflow step or a module](service-workflow-or-module)
 - [Sign-in methods](sign-in-methods)
 - [Social sign-in](social-sign-in)
