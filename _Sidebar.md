@@ -97,6 +97,7 @@
 - [A service, a workflow step or a module](service-workflow-or-module)
 - [Sign-in methods](sign-in-methods)
 - [Social sign-in](social-sign-in)
+- [Solution packages](solution-packages)
 - [Spreadsheet import](spreadsheet-import)
 - [Structured data](structured-data)
 - [Tenant export and import](tenant-export-import)
