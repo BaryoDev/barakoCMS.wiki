@@ -92,6 +92,7 @@
 - [Realtime topics on a content type](realtime-content-topics)
 - [Realtime](realtime)
 - [Rules](rules)
+- [Stored screens](screens)
 - [A service, a workflow step or a module](service-workflow-or-module)
 - [Sign-in methods](sign-in-methods)
 - [Social sign-in](social-sign-in)
