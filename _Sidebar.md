@@ -71,6 +71,7 @@
 - [Build triggers](build-triggers)
 - [CDN purge](cdn-purge)
 - [Computed fields](computed-fields)
+- [Running test cases](config-tests)
 - [Configuration reference](configuration)
 - [Batch write](content-batch-write)
 - [Dry run](dry-run)
