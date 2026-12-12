@@ -16,6 +16,7 @@
 - [Delivering a client project on barakoCMS](delivering-a-client-project)
 - [Deploying barakoCMS on a VM](deploy-in-production)
 - [Deploying barakoCMS on a managed platform](deploy-on-a-managed-platform)
+- [Tutorial](tutorial-night-differential)
 - [Upgrading from 3.x to 4.0](upgrading-to-4.0)
 - [Your first module](your-first-module)
 
