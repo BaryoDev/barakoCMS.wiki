@@ -9,10 +9,15 @@ POST /api/content-types/{name}/fields/{field}/change
 
 It needs `manage_content_types`. Send one change at a time; `displayName` is sent on its own.
 
-Only a Public field is renamed, converted or removed, and a token field is not. Reads mask a field
-by the name the type declares, and while a rename or a remove runs, and in every history event
-written before it, the value sits under a name the type no longer declares, where nothing masks it.
-Lower the field to Public first, knowing that is a disclosure of its own.
+Only a Public field is renamed, converted or removed, and a token field is not. Reads of an entry
+mask a field by the name the type declares. While a rename runs, an entry holds the value under both
+names, and a read masks both as the field, by its level, roles, mask, Read rules and the owner's
+list. After a remove nothing masks the value: the field is off the type, and the history written
+before keeps the value under the name the field had. After a rename, history masks a value kept
+under a name the field had before by the field's current level, roles and mask. Lower the field to
+Public first, knowing that is a disclosure of its own. A field its owner can hide with
+`ShownWhenListedIn` is not removed either, by this route or by a config apply that leaves it out,
+for the same reason: clear the setting first, then remove the field.
 
 | Body | Classification | Applied |
 | :--- | :--- | :--- |
@@ -96,6 +101,13 @@ currency or presentation, a new field, uniqueness, numbering, the lookup, public
 structured data and SEO fields). A write landing between two batches could otherwise leave an
 entry in a shape the job had already passed, and an edit storing the definition it read before the
 change's definition step would undo that step.
+
+A change takes the type's lock when it starts. Creating an entry, a batch, a lifecycle move, a
+collection push, updating an entry and rolling one back each take the same lock, shared, before
+they check the data, and read the type after taking it (an update or rollback reads the entry again too). A change that starts therefore waits for
+the writes in flight, and a write that starts waits for the change to commit, so a write never
+checks the type's shape from before a change that has since finished. Writes do not wait on each
+other.
 
 ## Recomputing a formula
 
